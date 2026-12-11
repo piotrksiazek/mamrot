@@ -1,0 +1,25 @@
+[project]
+name = "mamrot-engine"
+version = "0.1.0"
+description = "Lokalny silnik AI dla aplikacji Mamrot oparty o Apple MLX"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "python-multipart>=0.0.20",
+    "mlx-lm>=0.30.0",
+    "mlx-audio>=0.6.0",
+    "soundfile>=0.13.0",
+    "numpy>=2.0.0",
+    "httpx>=0.28.0",
+]
+
+[project.scripts]
+mamrot-engine = "mamrot_engine.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mamrot_engine"]

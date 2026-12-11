@@ -1,0 +1,184 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem?
+    private var mainWindow: NSWindow?
+    private var overlayController: OverlayWindowController?
+    private var cancellables: Set<AnyCancellable> = []
+
+    let appState = AppState()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Aplikacja w pasku menu - nie zaśmieca Docka, dopóki okno ustawień nie jest otwarte
+        NSApp.setActivationPolicy(.accessory)
+
+        setupMenuBar()
+
+        overlayController = OverlayWindowController(appState: appState)
+        appState.onOverlayPhaseChange = { [weak self] phase in
+            self?.overlayController?.update(for: phase)
+            self?.updateStatusIcon(for: phase)
+        }
+
+        // Odświeżaj menu po zmianie trybów lub statusu silnika
+        appState.$config
+            .sink { [weak self] _ in self?.rebuildMenu() }
+            .store(in: &cancellables)
+        appState.$engineStatusText
+            .sink { [weak self] _ in self?.rebuildMenu() }
+            .store(in: &cancellables)
+        appState.$hotkeyActive
+            .sink { [weak self] _ in self?.rebuildMenu() }
+            .store(in: &cancellables)
+
+        appState.bootstrap()
+
+        // Otwórz główne okno przy uruchomieniu, aby od razu widzieć status i ustawienia
+        openMainWindow()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        appState.shutdown()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            openMainWindow()
+        }
+        return true
+    }
+
+    private func setupMenuBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Mamrot")
+            button.image?.isTemplate = true
+        }
+        self.statusItem = item
+        rebuildMenu()
+    }
+
+    private func updateStatusIcon(for phase: DictationPhase) {
+        guard let button = statusItem?.button else { return }
+        switch phase {
+        case .recording:
+            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Nagrywanie")
+            button.contentTintColor = .systemRed
+        case .processing:
+            button.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "Przetwarzanie")
+            button.contentTintColor = .systemIndigo
+        default:
+            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Mamrot")
+            button.image?.isTemplate = true
+            button.contentTintColor = nil
+        }
+    }
+
+    private func rebuildMenu() {
+        let menu = NSMenu()
+
+        let statusLine = NSMenuItem(
+            title: "Silnik: \(appState.engineStatusText)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+
+        let shortcutLine = NSMenuItem(
+            title: appState.hotkeyActive ? "Skrót aktywny: ⌥ + Spacja" : "Skrót ⌥ + Spacja wymaga Ułatwień dostępu",
+            action: nil,
+            keyEquivalent: ""
+        )
+        shortcutLine.isEnabled = false
+        menu.addItem(shortcutLine)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let toggleDictation = NSMenuItem(
+            title: appState.phase == .recording ? "Zatrzymaj dyktowanie" : "Rozpocznij dyktowanie",
+            action: #selector(toggleRecordingAction),
+            keyEquivalent: ""
+        )
+        toggleDictation.target = self
+        menu.addItem(toggleDictation)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let modesHeader = NSMenuItem(title: "Tryb dyktowania", action: nil, keyEquivalent: "")
+        modesHeader.isEnabled = false
+        menu.addItem(modesHeader)
+
+        for mode in appState.config.modes {
+            let item = NSMenuItem(title: mode.name, action: #selector(selectModeAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.id
+            item.state = (mode.id == appState.config.activeModeId) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        let openItem = NSMenuItem(title: "Otwórz okno Mamrota...", action: #selector(openMainWindow), keyEquivalent: ",")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let quitItem = NSMenuItem(title: "Zakończ Mamrot", action: #selector(quitAction), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+    }
+
+    @objc private func toggleRecordingAction() {
+        if appState.phase == .recording {
+            appState.stopRecording()
+        } else {
+            appState.startRecording()
+        }
+    }
+
+    @objc private func selectModeAction(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String {
+            appState.setActiveMode(id)
+        }
+    }
+
+    @objc func openMainWindow() {
+        if let win = mainWindow {
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let contentView = MainWindowView(appState: appState)
+        let hosting = NSHostingController(rootView: contentView)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "Mamrot"
+        window.setContentSize(NSSize(width: 820, height: 600))
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.center()
+        window.isReleasedWhenClosed = false
+        self.mainWindow = window
+
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func quitAction() {
+        NSApp.terminate(nil)
+    }
+}
+
+@main
+struct MamrotLauncher {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

@@ -1,0 +1,13 @@
+# Python / uv
+engine/.venv/
+**/__pycache__/
+*.pyc
+.DS_Store
+
+# Swift / macOS build
+app/.build/
+build/
+
+# Dane użytkownika (nagrania audio, historia)
+*.wav
+*.log
