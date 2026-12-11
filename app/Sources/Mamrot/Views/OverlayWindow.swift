@@ -14,7 +14,7 @@ final class DictationPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         backgroundColor = .clear
         isOpaque = false
-        hasShadow = true
+        hasShadow = false
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
     }
@@ -43,7 +43,7 @@ final class OverlayWindowController {
 
     private func show() {
         if panel == nil {
-            let rect = NSRect(x: 0, y: 0, width: 356, height: 108)
+            let rect = NSRect(x: 0, y: 0, width: 416, height: 158)
             let p = DictationPanel(contentRect: rect)
             let hosting = NSHostingView(rootView: OverlayHUDView(appState: appState))
             hosting.frame = rect
@@ -69,81 +69,93 @@ final class OverlayWindowController {
         let visible = screen.visibleFrame
         let size = panel.frame.size
         let x = visible.midX - size.width / 2
-        // Pozycja elegancko nieco powyżej dolnej krawędzi, dobrze widoczna i nie zasłania środka
-        let y = visible.minY + max(96, visible.height * 0.16)
+        let y = visible.minY + max(84, visible.height * 0.14)
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 }
 
 struct OverlayHUDView: View {
     @ObservedObject var appState: AppState
-    @State private var pulsePhase: CGFloat = 0
+    @State private var isPulsing = false
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.94))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                )
-
-            switch appState.phase {
-            case .recording:
-                recordingContent
-            case .processing(let status):
-                processingContent(status: status)
-            case .copiedToast(let msg):
-                toastContent(icon: "checkmark.circle.fill", color: Color(red: 0.30, green: 0.85, blue: 0.55), text: msg)
-            case .errorToast(let msg):
-                toastContent(icon: "exclamationmark.triangle.fill", color: Color(red: 1.0, green: 0.55, blue: 0.25), text: msg)
-            case .idle:
-                EmptyView()
+            AdaptiveGlassContainer(spacing: 10) {
+                switch appState.phase {
+                case .recording:
+                    recordingGlassCluster
+                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                case .processing(let status):
+                    processingGlassPill(status: status)
+                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                case .copiedToast(let msg):
+                    toastGlassPill(
+                        icon: "checkmark.circle.fill",
+                        tint: Color.green.opacity(0.22),
+                        iconColor: .green,
+                        text: msg
+                    )
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                case .errorToast(let msg):
+                    toastGlassPill(
+                        icon: "exclamationmark.triangle.fill",
+                        tint: Color.orange.opacity(0.24),
+                        iconColor: .orange,
+                        text: msg
+                    )
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                case .idle:
+                    EmptyView()
+                }
             }
+            .animation(.spring(duration: 0.28, bounce: 0.16), value: appState.phase)
         }
-        .frame(width: 356, height: 108)
+        .frame(width: 416, height: 158)
     }
 
-    private var recordingContent: some View {
-        VStack(spacing: 0) {
-            // Fala dźwiękowa inspirowana Superwhisper
-            WaveformBarsView(bars: appState.waveformBars, tint: .white)
-                .frame(height: 54)
+    /// Zgodny z Apple Liquid Glass HIG: brak zagnieżdżonego szkła na szkle -
+    /// oddzielna kapsuła z falą u góry i rząd pływających, interaktywnych szklanych pigułek pod spodem.
+    private var recordingGlassCluster: some View {
+        VStack(spacing: 8) {
+            WaveformBarsView(bars: appState.waveformBars)
+                .frame(width: 326, height: 48)
                 .padding(.horizontal, 18)
-                .padding(.top, 10)
+                .padding(.vertical, 10)
+                .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
 
-            Divider()
-                .background(Color.white.opacity(0.08))
-                .padding(.top, 4)
-
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button(action: { appState.cycleMode() }) {
                     HStack(spacing: 6) {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(Color(red: 0.96, green: 0.35, blue: 0.35))
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 7, height: 7)
+                            .scaleEffect(isPulsing ? 1.25 : 0.85)
+                            .opacity(isPulsing ? 1.0 : 0.55)
                         Text(appState.activeMode.name)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(.white.opacity(0.92))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.07))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .liquidGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.plain)
                 .help("Kliknij, aby przełączyć tryb dyktowania")
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 Button(action: { appState.stopRecording() }) {
                     HStack(spacing: 4) {
                         Text("Stop")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white.opacity(0.65))
+                            .foregroundStyle(.secondary)
                         KeyCap(label: "⌥")
                         KeyCap(label: "Space")
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .liquidGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.plain)
 
@@ -151,70 +163,83 @@ struct OverlayHUDView: View {
                     HStack(spacing: 4) {
                         Text("Anuluj")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white.opacity(0.65))
+                            .foregroundStyle(.secondary)
                         KeyCap(label: "esc")
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .liquidGlass(in: Capsule(), interactive: true)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .frame(width: 362)
         }
-    }
-
-    private func processingContent(status: String) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(.white)
-                Text(status)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.white.opacity(0.92))
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+                isPulsing = true
             }
-            Text("\(appState.activeMode.name)  •  \(appState.friendlyModelName(for: appState.effectiveSTTModel))")
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.50))
-                .lineLimit(1)
         }
-        .padding(.horizontal, 18)
+        .onDisappear {
+            isPulsing = false
+        }
     }
 
-    private func toastContent(icon: String, color: Color, text: String) -> some View {
+    private func processingGlassPill(status: String) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text("\(appState.activeMode.name)  •  \(appState.friendlyModelName(for: appState.effectiveSTTModel))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .liquidGlass(in: Capsule(), tint: Color.accentColor.opacity(0.14))
+        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 8)
+    }
+
+    private func toastGlassPill(icon: String, tint: Color, iconColor: Color, text: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(color)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(iconColor)
             Text(text)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(.white.opacity(0.95))
-                .multilineTextAlignment(.leading)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
                 .lineLimit(2)
         }
         .padding(.horizontal, 20)
+        .padding(.vertical, 13)
+        .liquidGlass(in: Capsule(), tint: tint)
+        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 8)
     }
 }
 
 struct WaveformBarsView: View {
     let bars: [CGFloat]
-    let tint: Color
 
     var body: some View {
         GeometryReader { geo in
             let count = max(1, bars.count)
             let spacing: CGFloat = 3
-            let barWidth = max(2, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
+            let barWidth = max(2.2, (geo.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
             let maxHeight = geo.size.height
 
             HStack(alignment: .center, spacing: spacing) {
                 ForEach(0..<count, id: \.self) { idx in
-                    // Lekka kopuła w środku (wyższe słupki pośrodku, delikatniejsze na brzegach jak w Superwhisper)
                     let normPos = abs(CGFloat(idx) - CGFloat(count - 1) / 2.0) / (CGFloat(count) / 2.0)
-                    let envelope = max(0.28, 1.0 - normPos * 0.68)
-                    let h = max(3, bars[idx] * envelope * maxHeight)
+                    let envelope = max(0.28, 1.0 - normPos * 0.66)
+                    let h = max(3.5, bars[idx] * envelope * maxHeight)
 
                     Capsule(style: .continuous)
-                        .fill(tint.opacity(0.35 + Double(bars[idx]) * 0.65))
+                        .fill(Color.primary.opacity(0.32 + Double(bars[idx]) * 0.68))
                         .frame(width: barWidth, height: h)
                 }
             }
@@ -229,10 +254,9 @@ struct KeyCap: View {
     var body: some View {
         Text(label)
             .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .foregroundColor(.white.opacity(0.85))
+            .foregroundStyle(.primary.opacity(0.88))
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(Color.white.opacity(0.14))
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 }

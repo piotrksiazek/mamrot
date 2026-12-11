@@ -158,8 +158,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hosting = NSHostingController(rootView: contentView)
         let window = NSWindow(contentViewController: hosting)
         window.title = "Mamrot"
-        window.setContentSize(NSSize(width: 820, height: 600))
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.setContentSize(NSSize(width: 920, height: 640))
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
+        window.isMovableByWindowBackground = true
         window.center()
         window.isReleasedWhenClosed = false
         self.mainWindow = window

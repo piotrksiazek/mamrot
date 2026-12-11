@@ -17,15 +17,17 @@ struct LabHistoryView: View {
 
     var body: some View {
         if appState.history.isEmpty {
-            VStack(spacing: 12) {
+            VStack(spacing: 14) {
                 Image(systemName: "waveform.and.mic")
-                    .font(.system(size: 38))
-                    .foregroundColor(.secondary)
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                    .padding(18)
+                    .liquidGlass(in: Circle())
                 Text("Brak jeszcze żadnych dyktowań")
-                    .font(.headline)
+                    .font(.title3.weight(.semibold))
                 Text("Naciśnij ⌥ + Spacja i powiedz pierwsze zdanie. Zapiszemy nagranie, żebyś mógł porównywać na nim różne modele.")
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
             }
@@ -33,34 +35,46 @@ struct LabHistoryView: View {
         } else {
             HStack(spacing: 0) {
                 // Lista ostatnich nagrań
-                List(selection: $selectedItemId) {
-                    ForEach(appState.history) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.finalText)
-                                .lineLimit(2)
-                                .font(.subheadline)
-                            HStack(spacing: 6) {
-                                Text(item.modeName)
-                                    .font(.caption2.weight(.medium))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.secondary.opacity(0.15))
-                                    .clipShape(Capsule())
-                                Text(formatTime(item.totalMs))
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Text(item.createdAt, style: .time)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(appState.history) { item in
+                            let isSelected = item.id == selectedItem?.id
+                            Button(action: { selectedItemId = item.id }) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(item.finalText)
+                                        .lineLimit(2)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                        .multilineTextAlignment(.leading)
+
+                                    HStack(spacing: 6) {
+                                        StatusPill(text: item.modeName, color: isSelected ? .accentColor : .secondary)
+                                        Text(formatTime(item.totalMs))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text(item.createdAt, style: .time)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.03))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(isSelected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
+                                )
                             }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.vertical, 3)
-                        .tag(item.id)
                     }
+                    .padding(12)
                 }
-                .listStyle(.sidebar)
-                .frame(width: 245)
+                .frame(width: 255)
 
                 Divider()
 
@@ -68,155 +82,144 @@ struct LabHistoryView: View {
                 if let item = selectedItem {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            // Nagłówek z akcjami
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text("Dyktowanie (\(item.modeName))")
-                                        .font(.headline)
+                                        .font(.title3.weight(.semibold))
                                     Text("\(appState.friendlyModelName(for: item.sttModel)) (\(formatTime(item.sttMs))) + \(appState.friendlyModelName(for: item.llmModel)) (\(formatTime(item.llmMs))) = \(formatTime(item.totalMs))")
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Spacer()
 
-                                Button(action: { appState.togglePlayAudio(path: item.audioPath) }) {
-                                    Label(
-                                        appState.playingAudioPath == item.audioPath ? "Stop" : "Odsłuchaj",
-                                        systemImage: appState.playingAudioPath == item.audioPath ? "stop.fill" : "play.fill"
-                                    )
-                                }
-                                .controlSize(.small)
+                                AdaptiveGlassContainer(spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Button(action: { appState.togglePlayAudio(path: item.audioPath) }) {
+                                            Label(
+                                                appState.playingAudioPath == item.audioPath ? "Stop" : "Odsłuchaj",
+                                                systemImage: appState.playingAudioPath == item.audioPath ? "stop.fill" : "play.fill"
+                                            )
+                                        }
+                                        .liquidGlassButton()
+                                        .controlSize(.small)
 
-                                Button("Kopiuj wynik") {
-                                    PasteService.copyToClipboard(item.finalText)
-                                }
-                                .controlSize(.small)
+                                        Button("Kopiuj") {
+                                            PasteService.copyToClipboard(item.finalText)
+                                        }
+                                        .liquidGlassButton()
+                                        .controlSize(.small)
 
-                                Button(role: .destructive) {
-                                    appState.deleteHistoryItem(item.id)
-                                    selectedItemId = appState.history.first?.id
-                                } label: {
-                                    Image(systemName: "trash")
+                                        Button(role: .destructive) {
+                                            appState.deleteHistoryItem(item.id)
+                                            selectedItemId = appState.history.first?.id
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .liquidGlassButton()
+                                        .controlSize(.small)
+                                    }
                                 }
-                                .controlSize(.small)
                             }
 
-                            // Wynik główny vs surowy tekst
-                            GroupBox("Gotowy tekst (po poprawie)") {
+                            LiquidContentCard(title: "Gotowy tekst (po poprawie)") {
                                 Text(item.finalText)
                                     .textSelection(.enabled)
+                                    .font(.body)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(6)
                             }
 
-                            GroupBox("Surowy tekst prosto z modelu mowy") {
+                            LiquidContentCard(title: "Surowy tekst prosto z modelu mowy") {
                                 Text(item.rawText)
                                     .font(.callout)
-                                    .foregroundColor(.secondary)
+                                    .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(6)
                             }
 
-                            Divider()
-
-                            // Panel porównywania modeli na tym samym nagraniu
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Przetestuj to samo nagranie na innych modelach")
-                                    .font(.headline)
-                                Text("Nie musisz dyktować od nowa - wybierz inną parę modeli lub inny tryb i porównaj wynik oraz czas.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-
-                                HStack(spacing: 10) {
-                                    Picker("Mowa", selection: $compareSTT) {
-                                        ForEach(appState.sttModels) { m in
-                                            Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
+                            // Laboratorium porównawcze
+                            LiquidContentCard(
+                                title: "Przetestuj to samo nagranie na innych modelach",
+                                subtitle: "Wybierz inną parę modeli lub inny tryb i porównaj jakość oraz dokładny czas."
+                            ) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 10) {
+                                        Picker("Mowa", selection: $compareSTT) {
+                                            ForEach(appState.sttModels) { m in
+                                                Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
+                                            }
                                         }
-                                    }
-                                    .frame(maxWidth: .infinity)
+                                        .frame(maxWidth: .infinity)
 
-                                    Picker("Językowy", selection: $compareLLM) {
-                                        ForEach(appState.llmModels) { m in
-                                            Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
+                                        Picker("Językowy", selection: $compareLLM) {
+                                            ForEach(appState.llmModels) { m in
+                                                Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
+                                            }
                                         }
+                                        .frame(maxWidth: .infinity)
                                     }
-                                    .frame(maxWidth: .infinity)
-                                }
 
-                                HStack {
-                                    Picker("Tryb", selection: $compareModeId) {
-                                        ForEach(appState.config.modes) { mode in
-                                            Text(mode.name).tag(mode.id)
+                                    HStack {
+                                        Picker("Tryb", selection: $compareModeId) {
+                                            ForEach(appState.config.modes) { mode in
+                                                Text(mode.name).tag(mode.id)
+                                            }
                                         }
+                                        .frame(width: 200)
+
+                                        Spacer()
+
+                                        if appState.runningComparisonForItem == item.id {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        }
+
+                                        Button("Uruchom test") {
+                                            runTest(for: item)
+                                        }
+                                        .liquidGlassButton(prominent: true)
+                                        .disabled(appState.runningComparisonForItem != nil || compareSTT.isEmpty || compareLLM.isEmpty)
                                     }
-                                    .frame(width: 200)
 
-                                    Spacer()
-
-                                    if appState.runningComparisonForItem == item.id {
-                                        ProgressView()
-                                            .controlSize(.small)
+                                    if let err = compareError {
+                                        Text(err)
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
                                     }
-
-                                    Button("Uruchom test") {
-                                        runTest(for: item)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(appState.runningComparisonForItem != nil || compareSTT.isEmpty || compareLLM.isEmpty)
-                                }
-
-                                if let err = compareError {
-                                    Text(err)
-                                        .font(.caption)
-                                        .foregroundColor(.red)
                                 }
                             }
-                            .padding(12)
-                            .background(Color.secondary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                            // Wyniki porównań
                             if !item.comparisons.isEmpty {
                                 VStack(alignment: .leading, spacing: 10) {
                                     Text("Wyniki testów porównawczych (\(item.comparisons.count))")
-                                        .font(.subheadline.weight(.semibold))
+                                        .font(.headline)
 
                                     ForEach(item.comparisons) { comp in
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack {
-                                                Text("\(appState.friendlyModelName(for: comp.sttModel)) + \(appState.friendlyModelName(for: comp.llmModel))")
-                                                    .font(.caption.weight(.semibold))
-                                                Text("(\(comp.modeName))")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
-                                                Spacer()
-                                                Text("\(formatTime(comp.sttMs)) + \(formatTime(comp.llmMs)) = \(formatTime(comp.totalMs))")
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundColor(.accentColor)
-                                            }
-                                            Text(comp.finalText)
-                                                .textSelection(.enabled)
-                                                .font(.body)
-                                            if comp.rawText != comp.finalText {
-                                                Text("Surowy: \(comp.rawText)")
-                                                    .font(.caption)
-                                                    .foregroundColor(.secondary)
+                                        LiquidContentCard {
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                HStack {
+                                                    Text("\(appState.friendlyModelName(for: comp.sttModel)) + \(appState.friendlyModelName(for: comp.llmModel))")
+                                                        .font(.caption.weight(.semibold))
+                                                    StatusPill(text: comp.modeName, color: .secondary)
+                                                    Spacer()
+                                                    Text("\(formatTime(comp.sttMs)) + \(formatTime(comp.llmMs)) = \(formatTime(comp.totalMs))")
+                                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                                        .foregroundStyle(Color.accentColor)
+                                                }
+                                                Text(comp.finalText)
+                                                    .textSelection(.enabled)
+                                                    .font(.body)
+                                                if comp.rawText != comp.finalText {
+                                                    Text("Surowy: \(comp.rawText)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
                                             }
                                         }
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(Color(nsColor: .textBackgroundColor))
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                                        )
                                     }
                                 }
                             }
                         }
-                        .padding(20)
+                        .padding(22)
                     }
                 }
             }
