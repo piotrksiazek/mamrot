@@ -32,6 +32,7 @@ final class EngineClient {
         let proc = Process()
         proc.executableURL = pythonURL
         proc.currentDirectoryURL = engineDir
+        proc.qualityOfService = .utility
         var args = [
             "-m", "mamrot_engine.server",
             "--host", "127.0.0.1",

@@ -29,6 +29,7 @@ final class AppState: ObservableObject {
     @Published var sttModels: [ModelSpecInfo] = []
     @Published var llmModels: [ModelSpecInfo] = []
     @Published var freeDiskGB: Double?
+    @Published var availableMicrophones: [AudioInputDevice] = []
 
     @Published var hasMicPermission: Bool = AudioRecorder.hasPermission
     @Published var hasAccessibilityPermission: Bool = PasteService.hasAccessibilityPermission
@@ -134,6 +135,7 @@ final class AppState: ObservableObject {
 
     func bootstrap() {
         refreshPermissions()
+        refreshMicrophones()
         if hasAccessibilityPermission {
             hotkeyActive = hotkeyManager.start()
         }
@@ -210,6 +212,19 @@ final class AppState: ObservableObject {
     func refreshPermissions() {
         hasMicPermission = AudioRecorder.hasPermission
         hasAccessibilityPermission = PasteService.hasAccessibilityPermission
+    }
+
+    func refreshMicrophones() {
+        availableMicrophones = AudioRecorder.listInputDevices()
+    }
+
+    func setSelectedMicrophone(_ uid: String) {
+        config.selectedMicrophoneUID = uid
+        saveConfig()
+    }
+
+    var resolvedMicrophoneName: String {
+        AudioRecorder.resolveInputDevice(preferenceUID: config.selectedMicrophoneUID)?.name ?? "Domyślny systemowy"
     }
 
     func requestMicPermission() {
@@ -339,29 +354,29 @@ final class AppState: ObservableObject {
         let filename = "rec-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6)).wav"
         let fileURL = Self.recordingsDir.appendingPathComponent(filename)
 
-        do {
-            waveformBars = Array(repeating: 0.08, count: 40)
-            try audioRecorder.startRecording(to: fileURL)
-            activeRecordingURL = fileURL
-            setPhase(.recording)
-            if config.playSounds {
-                SoundFeedback.playStart()
+        waveformBars = Array(repeating: 0.08, count: 40)
+        activeRecordingURL = fileURL
+        setPhase(.recording)
+        if config.playSounds {
+            SoundFeedback.playStart()
+        }
+
+        // Start nagrywania w tle (AudioQueue) - zero blokowania głównego wątku przy kliknięciu ⌥ + Spacja!
+        audioRecorder.startRecording(
+            to: fileURL,
+            preferredDeviceUID: config.selectedMicrophoneUID
+        ) { [weak self] error in
+            Task { @MainActor in
+                guard let self = self else { return }
+                self.activeRecordingURL = nil
+                self.hotkeyManager.resetToIdle()
+                self.showErrorToast("Nie udało się uruchomić mikrofonu: \(error.localizedDescription)")
             }
-        } catch {
-            hotkeyManager.resetToIdle()
-            showErrorToast("Nie udało się uruchomić mikrofonu: \(error.localizedDescription)")
         }
     }
 
     func stopRecording() {
         guard phase == .recording else { return }
-
-        guard let audioURL = audioRecorder.stopRecording() else {
-            hotkeyManager.resetToIdle()
-            setPhase(.idle)
-            return
-        }
-        activeRecordingURL = nil
 
         if config.playSounds {
             SoundFeedback.playStop()
@@ -384,6 +399,40 @@ final class AppState: ObservableObject {
         }
         setPhase(.processing(processingLabel))
 
+        audioRecorder.stopRecording { [weak self] audioURL in
+            Task { @MainActor in
+                guard let self = self else { return }
+                guard let audioURL = audioURL else {
+                    self.hotkeyManager.setProcessingActive(false)
+                    self.hotkeyManager.resetToIdle()
+                    self.setPhase(.idle)
+                    return
+                }
+                self.activeRecordingURL = nil
+                self.startProcessingTask(
+                    audioURL: audioURL,
+                    mode: mode,
+                    sttId: sttId,
+                    secSTTId: secSTTId,
+                    llmId: llmId,
+                    lang: lang,
+                    smartLang: smartLang,
+                    vocab: vocab
+                )
+            }
+        }
+    }
+
+    private func startProcessingTask(
+        audioURL: URL,
+        mode: DictationMode,
+        sttId: String,
+        secSTTId: String?,
+        llmId: String,
+        lang: String,
+        smartLang: Bool,
+        vocab: [String]
+    ) {
         currentTask?.cancel()
         currentTask = Task {
             do {

@@ -186,8 +186,10 @@ struct OverlayHUDView: View {
 
     private func processingGlassPill(status: String) -> some View {
         HStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.small)
+            // Statyczna ikonka zamiast 120-klatkowego spinnera - nie kłóci się z GPU podczas obliczeń MLX
+            Image(systemName: "waveform.badge.magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(status)

@@ -107,6 +107,7 @@ struct MamrotConfig: Codable {
     var activeModeId: String = "default"
     var language: String = "pl"
     var vocabularyText: String = "Superwhisper, Wispr Flow, macOS"
+    var selectedMicrophoneUID: String = MicrophonePreference.autoNoBluetooth
     var playSounds: Bool = true
     var smartCursorDetection: Bool = true
     var modes: [DictationMode] = DictationMode.builtInDefaults
@@ -115,7 +116,7 @@ struct MamrotConfig: Codable {
 
     enum CodingKeys: String, CodingKey {
         case selectedSTTModel, dualEarEnabled, secondarySTTModel, smartLanguageFromPrimary
-        case selectedLLMModel, activeModeId, language, vocabularyText
+        case selectedLLMModel, activeModeId, language, vocabularyText, selectedMicrophoneUID
         case playSounds, smartCursorDetection, modes
     }
 
@@ -129,6 +130,7 @@ struct MamrotConfig: Codable {
         activeModeId = try c.decodeIfPresent(String.self, forKey: .activeModeId) ?? "default"
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "pl"
         vocabularyText = try c.decodeIfPresent(String.self, forKey: .vocabularyText) ?? "Superwhisper, Wispr Flow, macOS"
+        selectedMicrophoneUID = try c.decodeIfPresent(String.self, forKey: .selectedMicrophoneUID) ?? MicrophonePreference.autoNoBluetooth
         playSounds = try c.decodeIfPresent(Bool.self, forKey: .playSounds) ?? true
         smartCursorDetection = try c.decodeIfPresent(Bool.self, forKey: .smartCursorDetection) ?? true
         modes = try c.decodeIfPresent([DictationMode].self, forKey: .modes) ?? DictationMode.builtInDefaults

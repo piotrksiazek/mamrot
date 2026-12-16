@@ -153,15 +153,30 @@ class LLMManager:
             max_tokens = min(2048, max(192, int(ref_len * 1.65) + 64))
             sampler = make_sampler(temp=0.0, top_p=1.0)
 
-            output = mlx_lm.generate(
+            # Dzielimy prefill na mniejsze porcje (128 tokenów) i dajemy GPU mikro-oddech
+            # co kilkanaście tokenów, żeby WindowServer macOS nie tracił płynności kursora i okien.
+            chunks: list[str] = []
+            step_idx = 0
+            for response in mlx_lm.stream_generate(
                 self._model,
                 self._tokenizer,
                 prompt=prompt,
                 max_tokens=max_tokens,
                 sampler=sampler,
-                verbose=False,
-            )
+                prefill_step_size=128,
+            ):
+                if response.text:
+                    chunks.append(response.text)
+                step_idx += 1
+                if step_idx % 10 == 0:
+                    time.sleep(0.004)
+
+            output = "".join(chunks)
             duration_ms = int((time.perf_counter() - start) * 1000)
+            try:
+                mx.clear_cache()
+            except Exception:
+                pass
             final_text = self._postprocess(output, fallback=fallback_text)
             return LLMResult(
                 text=final_text,

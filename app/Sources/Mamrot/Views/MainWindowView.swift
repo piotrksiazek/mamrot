@@ -344,6 +344,47 @@ private struct DashboardView: View {
                     }
                 }
 
+                // Mikrofon
+                LiquidContentCard(
+                    title: "Mikrofon",
+                    subtitle: "Domyślnie Mamrot omija mikrofony Bluetooth, żeby nie przerywać dźwięku w słuchawkach i zachować lepszą jakość głosu."
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Picker("Wejście audio:", selection: Binding(
+                                get: { appState.config.selectedMicrophoneUID },
+                                set: { appState.setSelectedMicrophone($0) }
+                            )) {
+                                Text("Automatyczny (omija Bluetooth)").tag(MicrophonePreference.autoNoBluetooth)
+                                Text("Domyślny systemowy").tag(MicrophonePreference.systemDefault)
+                                Divider()
+                                ForEach(appState.availableMicrophones) { mic in
+                                    Text(micLabel(mic)).tag(mic.uid)
+                                }
+                            }
+                            .frame(maxWidth: 420)
+
+                            Button(action: { appState.refreshMicrophones() }) {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .liquidGlassButton()
+                            .controlSize(.small)
+                            .help("Odśwież listę podłączonych mikrofonów")
+
+                            Spacer()
+                        }
+
+                        HStack(spacing: 6) {
+                            Image(systemName: "mic.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("Aktywny teraz: \(appState.resolvedMicrophoneName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 // Zachowanie
                 LiquidContentCard(title: "Zachowanie po zakończeniu dyktowania") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -372,6 +413,15 @@ private struct DashboardView: View {
             }
             .padding(24)
         }
+        .onAppear {
+            appState.refreshMicrophones()
+        }
+    }
+
+    private func micLabel(_ mic: AudioInputDevice) -> String {
+        if mic.isBuiltIn { return "\(mic.name) (Wbudowany)" }
+        if mic.isBluetooth { return "\(mic.name) (Bluetooth - może przyciszać dźwięk)" }
+        return mic.name
     }
 }
 

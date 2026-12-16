@@ -4,9 +4,11 @@ import argparse
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
+import mlx.core as mx
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -151,6 +153,8 @@ def _run_pipeline(
 
     # 2. Opcjonalny drugi model mowy (Podwójne ucho, np. Whisper Turbo z szybką podpowiedzią języka)
     if use_secondary:
+        # Krótka przerwa dla WindowServer macOS między kolejnymi zadaniami na GPU
+        time.sleep(0.02)
         if smart_language:
             detected_lang = detect_language_hint(primary_res.text, preferred_language=language)
         sec_res = stt_manager.transcribe(
@@ -165,6 +169,8 @@ def _run_pipeline(
         secondary_ms = sec_res.duration_ms
 
     # 3. Poprawa / złożenie przez lokalny model językowy ("Chirurg")
+    if llm_model and llm_model != "none":
+        time.sleep(0.02)
     llm_res = llm_manager.cleanup(
         raw_text=primary_res.text,
         secondary_raw_text=secondary_text,
@@ -272,6 +278,17 @@ def cleanup_only(req: CleanupRequest):
 
 
 def main() -> None:
+    # Obniżamy priorytet procesu w tle i ograniczamy rozmiar tymczasowego bufora MLX na GPU,
+    # aby system macOS (kursor, okna, Liquid Glass, DaVinci Resolve) zachował pełną płynność.
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    try:
+        mx.set_cache_limit(256 * 1024 * 1024)
+    except Exception:
+        pass
+
     parser = argparse.ArgumentParser(description="Lokalny serwer MLX dla aplikacji Mamrot")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18765)

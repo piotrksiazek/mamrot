@@ -35,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.$hotkeyActive
             .sink { [weak self] _ in self?.rebuildMenu() }
             .store(in: &cancellables)
+        appState.$availableMicrophones
+            .sink { [weak self] _ in self?.rebuildMenu() }
+            .store(in: &cancellables)
 
         appState.bootstrap()
 
@@ -164,6 +167,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
+        let micMenuItem = NSMenuItem(title: "Mikrofon (\(appState.resolvedMicrophoneName))", action: nil, keyEquivalent: "")
+        let micSubmenu = NSMenu(title: "Mikrofon")
+
+        let autoItem = NSMenuItem(title: "Automatyczny (omija Bluetooth)", action: #selector(selectMicrophoneAction(_:)), keyEquivalent: "")
+        autoItem.target = self
+        autoItem.representedObject = MicrophonePreference.autoNoBluetooth
+        autoItem.state = (appState.config.selectedMicrophoneUID == MicrophonePreference.autoNoBluetooth) ? .on : .off
+        micSubmenu.addItem(autoItem)
+
+        let sysItem = NSMenuItem(title: "Domyślny systemowy", action: #selector(selectMicrophoneAction(_:)), keyEquivalent: "")
+        sysItem.target = self
+        sysItem.representedObject = MicrophonePreference.systemDefault
+        sysItem.state = (appState.config.selectedMicrophoneUID == MicrophonePreference.systemDefault) ? .on : .off
+        micSubmenu.addItem(sysItem)
+
+        micSubmenu.addItem(NSMenuItem.separator())
+
+        for mic in appState.availableMicrophones {
+            let suffix = mic.isBluetooth ? " (Bluetooth)" : (mic.isBuiltIn ? " (Wbudowany)" : "")
+            let item = NSMenuItem(title: "\(mic.name)\(suffix)", action: #selector(selectMicrophoneAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mic.uid
+            item.state = (appState.config.selectedMicrophoneUID == mic.uid) ? .on : .off
+            micSubmenu.addItem(item)
+        }
+
+        micMenuItem.submenu = micSubmenu
+        menu.addItem(micMenuItem)
+
+        menu.addItem(NSMenuItem.separator())
+
         let openItem = NSMenuItem(title: "Otwórz okno Mamrota...", action: #selector(openMainWindow), keyEquivalent: ",")
         openItem.target = self
         menu.addItem(openItem)
@@ -186,6 +220,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectModeAction(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String {
             appState.setActiveMode(id)
+        }
+    }
+
+    @objc private func selectMicrophoneAction(_ sender: NSMenuItem) {
+        if let uid = sender.representedObject as? String {
+            appState.setSelectedMicrophone(uid)
         }
     }
 

@@ -166,6 +166,10 @@ class STTManager:
                 vocabulary=vocabulary or [],
             )
             duration_ms = int((time.perf_counter() - start) * 1000)
+            try:
+                mx.clear_cache()
+            except Exception:
+                pass
             return STTResult(text=text.strip(), model_id=target_id, duration_ms=duration_ms)
 
     def _run_generate_locked(
