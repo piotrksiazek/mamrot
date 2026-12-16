@@ -12,7 +12,7 @@ struct ModelsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Lokalne modele")
                             .font(.title.weight(.bold))
-                        Text("Wybrana para modeli siedzi na stałe w pamięci RAM, dzięki czemu dyktowanie działa natychmiast.")
+                        Text("Wybrane modele siedzą na stałe w pamięci RAM, dzięki czemu dyktowanie działa szybko i bez internetu.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -55,17 +55,71 @@ struct ModelsView: View {
                 .padding(.vertical, 12)
                 .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-                // 1. Modele mowy
+                // Karta Podwójne ucho
                 LiquidContentCard(
-                    title: "1. Rozpoznawanie mowy (głos na tekst)",
-                    subtitle: "Zamienia nagranie z mikrofonu na surowy tekst po polsku."
+                    title: "Podwójne ucho (2 modele mowy naraz)",
+                    subtitle: "Oba modele przesłuchują to samo nagranie po kolei, a model językowy wybiera lepsze słowa z obu wersji. Gdy oba usłyszą to samo, działa szybka ścieżka."
+                ) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle(
+                            "Włącz Podwójne ucho (wyższa trafność kosztem ok. +0,6 s)",
+                            isOn: Binding(
+                                get: { appState.config.dualEarEnabled },
+                                set: { appState.setDualEarEnabled($0) }
+                            )
+                        )
+                        .font(.subheadline.weight(.medium))
+
+                        if appState.config.dualEarEnabled {
+                            HStack(spacing: 10) {
+                                Text("Drugi model mowy:")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { appState.config.secondarySTTModel },
+                                    set: { appState.selectAndLoadSecondarySTT($0) }
+                                )) {
+                                    ForEach(appState.sttModels.filter { $0.id != appState.config.selectedSTTModel }) { m in
+                                        Text("\(m.name) (\(m.downloaded ? "pobrany" : "pobierze \(m.sizeLabel)"))").tag(m.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 340)
+
+                                if let sec = appState.effectiveSecondarySTTModel, appState.isSTTModelLoaded(sec) {
+                                    StatusPill(text: "W pamięci RAM", color: .green)
+                                }
+                            }
+
+                            Toggle(
+                                "Szybka detekcja języka (Parakeet podpowiada Whisperowi polski lub angielski - oszczędza ok. 0,45 s)",
+                                isOn: Binding(
+                                    get: { appState.config.smartLanguageFromPrimary },
+                                    set: { val in
+                                        appState.config.smartLanguageFromPrimary = val
+                                        appState.saveConfig()
+                                    }
+                                )
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                // 1. Główny model mowy
+                LiquidContentCard(
+                    title: "1. Główny model rozpoznawania mowy",
+                    subtitle: "Zamienia nagranie z mikrofonu na surowy tekst (w Podwójnym uchu jest pierwszym modelem)."
                 ) {
                     VStack(spacing: 10) {
                         ForEach(appState.sttModels) { model in
+                            let isSecondary = appState.effectiveSecondarySTTModel == model.id
                             ModelRowCard(
                                 model: model,
                                 isSelected: appState.config.selectedSTTModel == model.id,
-                                isLoaded: appState.loadedSTT == model.id,
+                                isSecondarySelected: isSecondary,
+                                isLoaded: appState.isSTTModelLoaded(model.id),
                                 isBusy: appState.isLoadingModel,
                                 onSelect: { appState.selectAndLoadSTT(model.id) }
                             )
@@ -88,13 +142,14 @@ struct ModelsView: View {
                 // 2. Modele językowe
                 LiquidContentCard(
                     title: "2. Poprawa tekstu (lokalny model językowy)",
-                    subtitle: "Usuwa zająknięcia, stawia interpunkcję i formatuje wypowiedź według wybranego trybu."
+                    subtitle: "Łączy obie wersje (w Podwójnym uchu), usuwa zająknięcia i pilnuje interpunkcji bez zmieniania Twojego stylu."
                 ) {
                     VStack(spacing: 10) {
                         ForEach(appState.llmModels) { model in
                             ModelRowCard(
                                 model: model,
                                 isSelected: appState.config.selectedLLMModel == model.id,
+                                isSecondarySelected: false,
                                 isLoaded: appState.loadedLLM == model.id,
                                 isBusy: appState.isLoadingModel,
                                 onSelect: { appState.selectAndLoadLLM(model.id) }
@@ -129,6 +184,7 @@ struct ModelsView: View {
 private struct ModelRowCard: View {
     let model: ModelSpecInfo
     let isSelected: Bool
+    let isSecondarySelected: Bool
     let isLoaded: Bool
     let isBusy: Bool
     let onSelect: () -> Void
@@ -145,6 +201,10 @@ private struct ModelRowCard: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Color.primary.opacity(0.08), in: Capsule())
+
+                    if isSecondarySelected {
+                        StatusPill(text: "Drugi (Podwójne ucho)", color: .indigo)
+                    }
 
                     if isLoaded {
                         StatusPill(text: "W pamięci RAM", color: .green)
@@ -165,11 +225,11 @@ private struct ModelRowCard: View {
             Spacer()
 
             if isSelected && isLoaded {
-                Label("Aktywny", systemImage: "checkmark.circle.fill")
+                Label("Główny", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
             } else {
-                Button(model.downloaded ? "Użyj" : "Pobierz i użyj") {
+                Button(model.downloaded ? "Użyj jako główny" : "Pobierz i użyj") {
                     onSelect()
                 }
                 .liquidGlassButton(prominent: isSelected)
@@ -180,11 +240,14 @@ private struct ModelRowCard: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03))
+                .fill(isSelected ? Color.accentColor.opacity(0.10) : (isSecondarySelected ? Color.indigo.opacity(0.07) : Color.primary.opacity(0.03)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(isSelected ? Color.accentColor.opacity(0.42) : Color.primary.opacity(0.07), lineWidth: 1)
+                .strokeBorder(
+                    isSelected ? Color.accentColor.opacity(0.42) : (isSecondarySelected ? Color.indigo.opacity(0.32) : Color.primary.opacity(0.07)),
+                    lineWidth: 1
+                )
         )
     }
 }

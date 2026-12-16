@@ -193,7 +193,7 @@ struct OverlayHUDView: View {
                 Text(status)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text("\(appState.activeMode.name)  •  \(appState.friendlyModelName(for: appState.effectiveSTTModel))")
+                Text("\(appState.activeMode.name)  •  \(appState.effectiveSecondarySTTModel != nil ? "Podwójne ucho" : appState.friendlyModelName(for: appState.effectiveSTTModel))")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

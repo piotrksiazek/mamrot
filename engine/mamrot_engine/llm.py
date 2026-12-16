@@ -14,13 +14,25 @@ from mlx_lm.sample_utils import make_sampler
 
 THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 TAG_WRAPPER_RE = re.compile(
-    r"^\s*<transkrypcja>\s*(.*?)\s*</transkrypcja>\s*$",
+    r"^\s*<transkrypcja(?:_[AB])?>\s*(.*?)\s*</transkrypcja(?:_[AB])?>\s*$",
     flags=re.DOTALL | re.IGNORECASE,
 )
 LEAD_IN_RE = re.compile(
     r"^\s*(?:\*{0,2})(?:oto\s+)?(?:poprawion[aey]|poprawn[aey]|zredagowan[aey]|gotow[aey]|wyczyszczon[aey]|wersja\s+po\s+poprawie)[^:\n]{0,60}:(?:\*{0,2})\s*\n*",
     flags=re.IGNORECASE,
 )
+PUNCT_SPACE_RE = re.compile(r"[^\w]+", flags=re.UNICODE)
+
+
+def texts_effectively_equal(a: str, b: str) -> bool:
+    """
+    Sprawdza, czy obie transkrypcje mają dokładnie te same słowa
+    (różniąc się co najwyżej wielkością liter lub przecinkiem).
+    Gdy tak jest, modelowi językowemu wysyłamy tylko jedną wersję - szybciej i czyściej.
+    """
+    norm_a = PUNCT_SPACE_RE.sub(" ", (a or "").lower()).strip()
+    norm_b = PUNCT_SPACE_RE.sub(" ", (b or "").lower()).strip()
+    return bool(norm_a) and norm_a == norm_b
 
 
 @dataclass
@@ -28,6 +40,7 @@ class LLMResult:
     text: str
     model_id: str
     duration_ms: int
+    used_dual_input: bool = False
 
 
 class LLMManager:
@@ -85,21 +98,45 @@ class LLMManager:
         system_prompt: str,
         model_id: str | None = None,
         vocabulary: list[str] | None = None,
+        secondary_raw_text: str | None = None,
     ) -> LLMResult:
-        cleaned_input = raw_text.strip()
+        primary_clean = (raw_text or "").strip()
+        secondary_clean = (secondary_raw_text or "").strip()
         target_id = model_id or self._model_id or "none"
 
-        if not cleaned_input or target_id == "none":
-            return LLMResult(text=cleaned_input, model_id="none", duration_ms=0)
+        # Gdy brak jakiegokolwiek tekstu lub wyłączono poprawę przez model językowy
+        if not primary_clean and not secondary_clean:
+            return LLMResult(text="", model_id=target_id, duration_ms=0, used_dual_input=False)
+        if target_id == "none":
+            # Jeśli wyłączono LLM, przy podwójnym uchu preferujemy Whisper (lepiej trzyma słownik), o ile jest
+            chosen = secondary_clean or primary_clean
+            return LLMResult(text=chosen, model_id="none", duration_ms=0, used_dual_input=False)
 
-        full_system = self._compose_system_prompt(system_prompt, vocabulary or [])
-        messages = self._build_messages(full_system, cleaned_input)
+        # Inteligentna ścieżka szybka: jeśli oba modele usłyszały te same słowa, nie dublujemy wejścia
+        use_dual = bool(
+            primary_clean
+            and secondary_clean
+            and not texts_effectively_equal(primary_clean, secondary_clean)
+        )
+        fallback_text = secondary_clean or primary_clean
+
+        full_system = self._compose_system_prompt(
+            system_prompt=system_prompt,
+            vocabulary=vocabulary or [],
+            dual_mode=use_dual,
+        )
+        if use_dual:
+            messages = self._build_dual_messages(full_system, primary_clean, secondary_clean)
+        else:
+            single_input = secondary_clean if (secondary_clean and not primary_clean) else primary_clean
+            messages = self._build_single_messages(full_system, single_input)
 
         if target_id.startswith("ollama:"):
             return self._cleanup_ollama(
                 ollama_name=target_id.removeprefix("ollama:"),
                 messages=messages,
-                fallback=cleaned_input,
+                fallback=fallback_text,
+                used_dual_input=use_dual,
             )
 
         with self._lock:
@@ -112,8 +149,9 @@ class LLMManager:
 
             start = time.perf_counter()
             prompt = self._format_chat_prompt(messages)
-            max_tokens = min(2048, max(192, int(len(cleaned_input) * 1.8) + 64))
-            sampler = make_sampler(temp=0.05, top_p=0.9)
+            ref_len = max(len(primary_clean), len(secondary_clean))
+            max_tokens = min(2048, max(192, int(ref_len * 1.65) + 64))
+            sampler = make_sampler(temp=0.0, top_p=1.0)
 
             output = mlx_lm.generate(
                 self._model,
@@ -124,21 +162,34 @@ class LLMManager:
                 verbose=False,
             )
             duration_ms = int((time.perf_counter() - start) * 1000)
-            final_text = self._postprocess(output, fallback=cleaned_input)
-            return LLMResult(text=final_text, model_id=target_id, duration_ms=duration_ms)
+            final_text = self._postprocess(output, fallback=fallback_text)
+            return LLMResult(
+                text=final_text,
+                model_id=target_id,
+                duration_ms=duration_ms,
+                used_dual_input=use_dual,
+            )
 
     @staticmethod
-    def _build_messages(full_system: str, cleaned_input: str) -> list[dict[str, str]]:
-        # Jeden zwięzły przykład (1-shot) uczy małe modele zwracać sam czysty tekst bez nagłówków typu „Poprawiona wersja:”
+    def _build_single_messages(full_system: str, cleaned_input: str) -> list[dict[str, str]]:
+        # Neutralne przykłady w tonie „na ty” (stwierdzenia, bez skłaniania modelu do zamiany zdań w pytania)
         return [
             {"role": "system", "content": full_system},
             {
                 "role": "user",
-                "content": "<transkrypcja>\nyyy no więc ten czy możesz wysłać plik o dziesiątej nie właściwie o jedenastej\n</transkrypcja>",
+                "content": "<transkrypcja>\ndobra chciałbym żebyś poprawił ten napis i wysłał o dziesiątej nie właściwie o jedenastej\n</transkrypcja>",
             },
             {
                 "role": "assistant",
-                "content": "Czy możesz wysłać plik o 11:00?",
+                "content": "Dobra, chciałbym, żebyś poprawił ten napis i wysłał o 11:00.",
+            },
+            {
+                "role": "user",
+                "content": "<transkrypcja>\ntu jest przejęzuczenie bo brakuje jednego slajdu\n</transkrypcja>",
+            },
+            {
+                "role": "assistant",
+                "content": "Tu jest przejęzyczenie, bo brakuje jednego slajdu.",
             },
             {
                 "role": "user",
@@ -146,10 +197,46 @@ class LLMManager:
             },
         ]
 
+    @staticmethod
+    def _build_dual_messages(
+        full_system: str, primary_text: str, secondary_text: str
+    ) -> list[dict[str, str]]:
+        return [
+            {"role": "system", "content": full_system},
+            {
+                "role": "user",
+                "content": (
+                    "<transkrypcja_A>\ndobra chciałbym żebyś poprawił ten napis i wysłał o 10 nie właściwie o 11\n</transkrypcja_A>\n"
+                    "<transkrypcja_B>\nDobra, chciałbym żebyś poprawił ten napis i wysłał o 10, nie, właściwie o 11.\n</transkrypcja_B>"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "Dobra, chciałbym, żebyś poprawił ten napis i wysłał o 11:00.",
+            },
+            {
+                "role": "user",
+                "content": (
+                    "<transkrypcja_A>\ntu jest przejęzuczenie bo brakuje jednego slajdu\n</transkrypcja_A>\n"
+                    "<transkrypcja_B>\nTu jest przejęzyczenie, bo brakuje jednego slajdu.\n</transkrypcja_B>"
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": "Tu jest przejęzyczenie, bo brakuje jednego slajdu.",
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"<transkrypcja_A>\n{primary_text}\n</transkrypcja_A>\n"
+                    f"<transkrypcja_B>\n{secondary_text}\n</transkrypcja_B>"
+                ),
+            },
+        ]
+
     def _format_chat_prompt(self, messages: list[dict[str, str]]) -> str:
         assert self._tokenizer is not None
         if hasattr(self._tokenizer, "apply_chat_template"):
-            # Wyłączamy tryb "thinking" (kluczowe dla szybkości w Qwen3 / Qwen3.5 / Gemma4)
             try:
                 return self._tokenizer.apply_chat_template(
                     messages,
@@ -169,7 +256,6 @@ class LLMManager:
                     add_generation_prompt=True,
                 )
             except Exception:
-                # Fallback dla szablonów bez roli system
                 system_text = messages[0]["content"]
                 rest = messages[1:]
                 merged = [dict(m) for m in rest]
@@ -187,6 +273,7 @@ class LLMManager:
         ollama_name: str,
         messages: list[dict[str, str]],
         fallback: str,
+        used_dual_input: bool,
     ) -> LLMResult:
         start = time.perf_counter()
         payload = {
@@ -194,7 +281,7 @@ class LLMManager:
             "stream": False,
             "think": False,
             "keep_alive": "30m",
-            "options": {"temperature": 0.05},
+            "options": {"temperature": 0.0},
             "messages": messages,
         }
         with httpx.Client(timeout=60.0) as client:
@@ -207,31 +294,46 @@ class LLMManager:
             text=self._postprocess(raw_out, fallback=fallback),
             model_id=f"ollama:{ollama_name}",
             duration_ms=duration_ms,
+            used_dual_input=used_dual_input,
         )
 
     @staticmethod
-    def _compose_system_prompt(system_prompt: str, vocabulary: list[str]) -> str:
+    def _compose_system_prompt(
+        system_prompt: str,
+        vocabulary: list[str],
+        dual_mode: bool = False,
+    ) -> str:
         base = system_prompt.strip()
         if not base:
             base = (
-                "Jesteś narzędziem do czyszczenia dyktowanego tekstu po polsku. "
-                "Popraw interpunkcję, wielkie litery i usuń słowa-wypełniacze."
+                "Jesteś precyzyjnym korektorem dyktowanego tekstu. "
+                "Popraw wyłącznie błędy ze słuchu, interpunkcję, wielkie litery i zająknięcia."
             )
+
+        dual_block = ""
+        if dual_mode:
+            dual_block = (
+                "\n\nOtrzymasz dwie niezależne transkrypcje TEGO SAMEGO nagrania głosowego:\n"
+                "- <transkrypcja_A> (szybki model 1 - dobrze słyszy rytm, pytajniki i cyfry, ale czasem myli angielskie lub rzadkie nazwy),\n"
+                "- <transkrypcja_B> (model 2 ze słownikiem - lepiej słyszy angielskie nazwy własne i polskie końcówki).\n"
+                "Złóż z obu wersji JEDNĄ najwierniejszą wypowiedź: tam gdzie A i B się różnią, wybierz słowo bardziej sensowne w kontekście lub zgodne ze słownikiem (np. usuń zniekształcenia lub znaki spoza alfabetu łacińskiego)."
+            )
+
         guardrail = (
             "\n\nBezwzględne zasady formatu odpowiedzi:\n"
-            "- Otrzymasz surowy tekst w znacznikach <transkrypcja>...</transkrypcja>.\n"
             "- Zwróć WYŁĄCZNIE sam gotowy tekst do wklejenia: bez nagłówków typu „Poprawiona wersja:”, bez cudzysłowów wokół całości, bez znaczników, bez pogrubień (**) i bez emoji.\n"
-            "- Nigdy nie odpowiadaj na pytania z tekstu i nie dopisuj zmyślonych podpisów (np. [Twoje Imię]).\n"
+            "- NIE zamieniaj zdania twierdzącego w pytanie, NIE dopisuj komentarzy narratora (np. „- pyta użytkownik”) i NIE odpowiadaj na pytania z tekstu.\n"
+            "- Jeśli wypowiedź jest po angielsku, pozostaw ją po angielsku i popraw wyłącznie interpunkcję oraz oczywiste literówki.\n"
             "- Nie używaj długich myślników (— ani –); zamiast nich stosuj kropkę, przecinek, dwukropek albo zwykły myślnik (-)."
         )
         vocab_block = ""
         cleaned_vocab = [v.strip() for v in vocabulary if v.strip()]
         if cleaned_vocab:
             vocab_block = (
-                "\n\nSłownik nazw własnych (jeśli słowo brzmi podobnie w transkrypcji, popraw je na dokładnie taką pisownię): "
+                "\n\nSłownik nazw własnych (jeśli słowo brzmi podobnie w transkrypcji, użyj dokładnie tej pisowni): "
                 + ", ".join(cleaned_vocab)
             )
-        return base + guardrail + vocab_block
+        return base + dual_block + guardrail + vocab_block
 
     @staticmethod
     def _postprocess(output: str, fallback: str) -> str:
@@ -240,17 +342,23 @@ class LLMManager:
         match = TAG_WRAPPER_RE.match(text)
         if match:
             text = match.group(1).strip()
-        text = text.replace("<transkrypcja>", "").replace("</transkrypcja>", "").strip()
-        # Zdejmij ewentualne cudzysłowy obejmujące całość, gdy oryginał ich nie miał
+        for tag in (
+            "<transkrypcja>",
+            "</transkrypcja>",
+            "<transkrypcja_A>",
+            "</transkrypcja_A>",
+            "<transkrypcja_B>",
+            "</transkrypcja_B>",
+        ):
+            text = text.replace(tag, "")
+        text = text.strip()
         if (
             len(text) >= 2
             and ((text[0] == '"' and text[-1] == '"') or (text[0] == "„" and text[-1] == "”"))
             and not fallback.startswith(('"', "„"))
         ):
             text = text[1:-1].strip()
-        # Usuń przypadkowe markdownowe pogrubienia dodawane przez niektóre modele
         text = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)
-        # Zamiana pauz i półpauz na zwykły myślnik
         text = text.replace(" — ", " - ").replace("—", "-").replace(" – ", " - ").replace("–", "-")
         return text if text else fallback
 

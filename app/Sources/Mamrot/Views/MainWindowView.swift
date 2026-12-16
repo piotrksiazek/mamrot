@@ -108,7 +108,7 @@ struct MainWindowView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(appState.isLoadingModel ? "Ładowanie modelu..." : (appState.engineConnected ? "Silnik gotowy" : "Silnik rozłączony"))
                             .font(.caption.weight(.semibold))
-                        Text(appState.friendlyModelName(for: appState.effectiveSTTModel))
+                        Text(appState.effectiveSecondarySTTModel != nil ? "Podwójne ucho aktywne" : appState.friendlyModelName(for: appState.effectiveSTTModel))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -248,11 +248,12 @@ private struct DashboardView: View {
 
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("Model mowy")
+                                Text(appState.effectiveSecondarySTTModel != nil ? "Modele mowy (Podwójne ucho)" : "Model mowy")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                Text(appState.friendlyModelName(for: appState.effectiveSTTModel))
+                                Text(appState.activeSTTSummary)
                                     .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
                             }
 
                             Divider().frame(height: 28)
@@ -263,6 +264,7 @@ private struct DashboardView: View {
                                     .foregroundStyle(.secondary)
                                 Text(appState.friendlyModelName(for: appState.effectiveLLMModel))
                                     .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
                             }
 
                             Spacer()
@@ -278,6 +280,17 @@ private struct DashboardView: View {
                                 }
                             }
                         }
+
+                        Divider()
+
+                        Toggle(
+                            "Podwójne ucho: używaj jednocześnie dwóch modeli mowy (Parakeet + Whisper) dla maksymalnej trafności",
+                            isOn: Binding(
+                                get: { appState.config.dualEarEnabled },
+                                set: { appState.setDualEarEnabled($0) }
+                            )
+                        )
+                        .font(.subheadline)
                     }
                 }
 

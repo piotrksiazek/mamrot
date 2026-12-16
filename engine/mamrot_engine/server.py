@@ -13,12 +13,12 @@ from pydantic import BaseModel
 
 from .catalog import DEFAULT_LLM_MODEL, DEFAULT_STT_MODEL, serialize_catalog
 from .llm import LLMManager, list_ollama_models
-from .stt import STTManager
+from .stt import STTManager, detect_language_hint
 
 
-app = FastAPI(title="Mamrot Local MLX Engine", version="0.1.0")
+app = FastAPI(title="Mamrot Local MLX Engine", version="0.2.0")
 
-stt_manager = STTManager()
+stt_manager = STTManager(max_cached_models=2)
 llm_manager = LLMManager()
 
 state_lock = threading.Lock()
@@ -38,11 +38,13 @@ def set_state(status: str, message: str, loading_model: str | None = None) -> No
 
 class LoadModelsRequest(BaseModel):
     stt_model: Optional[str] = None
+    secondary_stt_model: Optional[str] = None
     llm_model: Optional[str] = None
 
 
 class CleanupRequest(BaseModel):
     raw_text: str
+    secondary_raw_text: Optional[str] = None
     llm_model: str
     system_prompt: str = ""
     vocabulary: list[str] = []
@@ -51,8 +53,10 @@ class CleanupRequest(BaseModel):
 class TranscribePathRequest(BaseModel):
     audio_path: str
     stt_model: str
+    secondary_stt_model: Optional[str] = None
     llm_model: str = "none"
     language: str = "pl"
+    smart_language: bool = True
     system_prompt: str = ""
     vocabulary: list[str] = []
 
@@ -67,6 +71,7 @@ def health():
         "message": st["message"],
         "loading_model": st["loading_model"],
         "loaded_stt": stt_manager.loaded_model_id,
+        "loaded_stt_models": stt_manager.loaded_model_ids,
         "loaded_llm": llm_manager.loaded_model_id,
     }
 
@@ -75,6 +80,7 @@ def health():
 def get_models():
     return serialize_catalog(
         loaded_stt=stt_manager.loaded_model_id,
+        loaded_stt_models=stt_manager.loaded_model_ids,
         loaded_llm=llm_manager.loaded_model_id,
         ollama_models=list_ollama_models(),
     )
@@ -86,9 +92,18 @@ def load_models(req: LoadModelsRequest):
     try:
         if req.stt_model:
             set_state("loading", f"Ładuję model mowy: {req.stt_model}", req.stt_model)
-            ms = stt_manager.load_model(req.stt_model)
+            ms = stt_manager.load_model(req.stt_model, set_primary=True)
             results["stt_load_ms"] = ms
             results["loaded_stt"] = stt_manager.loaded_model_id
+
+        if req.secondary_stt_model and req.secondary_stt_model != "none" and req.secondary_stt_model != req.stt_model:
+            set_state(
+                "loading",
+                f"Ładuję drugi model mowy: {req.secondary_stt_model}",
+                req.secondary_stt_model,
+            )
+            ms2 = stt_manager.load_model(req.secondary_stt_model, set_primary=False)
+            results["secondary_stt_load_ms"] = ms2
 
         if req.llm_model:
             set_state("loading", f"Ładuję model językowy: {req.llm_model}", req.llm_model)
@@ -96,6 +111,7 @@ def load_models(req: LoadModelsRequest):
             results["llm_load_ms"] = ms
             results["loaded_llm"] = llm_manager.loaded_model_id
 
+        results["loaded_stt_models"] = stt_manager.loaded_model_ids
         set_state("ready", "Modele gotowe w pamięci RAM")
         return {"ok": True, **results}
     except Exception as exc:
@@ -103,12 +119,87 @@ def load_models(req: LoadModelsRequest):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+def _run_pipeline(
+    audio_path: str,
+    stt_model: str,
+    secondary_stt_model: str | None,
+    llm_model: str,
+    language: str,
+    smart_language: bool,
+    system_prompt: str,
+    vocabulary: list[str],
+) -> dict:
+    # 1. Pierwszy model mowy (zwykle błyskawiczny Parakeet)
+    primary_res = stt_manager.transcribe(
+        audio_path=audio_path,
+        model_id=stt_model,
+        language=language,
+        vocabulary=vocabulary,
+        set_primary=True,
+    )
+
+    secondary_text: str | None = None
+    secondary_id: str | None = None
+    secondary_ms = 0
+    detected_lang = language
+
+    use_secondary = bool(
+        secondary_stt_model
+        and secondary_stt_model != "none"
+        and secondary_stt_model != stt_model
+    )
+
+    # 2. Opcjonalny drugi model mowy (Podwójne ucho, np. Whisper Turbo z szybką podpowiedzią języka)
+    if use_secondary:
+        if smart_language:
+            detected_lang = detect_language_hint(primary_res.text, preferred_language=language)
+        sec_res = stt_manager.transcribe(
+            audio_path=audio_path,
+            model_id=secondary_stt_model,
+            language=detected_lang,
+            vocabulary=vocabulary,
+            set_primary=False,
+        )
+        secondary_text = sec_res.text
+        secondary_id = sec_res.model_id
+        secondary_ms = sec_res.duration_ms
+
+    # 3. Poprawa / złożenie przez lokalny model językowy ("Chirurg")
+    llm_res = llm_manager.cleanup(
+        raw_text=primary_res.text,
+        secondary_raw_text=secondary_text,
+        system_prompt=system_prompt,
+        model_id=llm_model,
+        vocabulary=vocabulary,
+    )
+
+    total_stt_ms = primary_res.duration_ms + secondary_ms
+    set_state("ready", "Modele gotowe w pamięci RAM")
+    return {
+        "raw_text": primary_res.text,
+        "secondary_raw_text": secondary_text,
+        "final_text": llm_res.text,
+        "stt_model": primary_res.model_id,
+        "secondary_stt_model": secondary_id,
+        "llm_model": llm_res.model_id,
+        "detected_language": detected_lang,
+        "used_dual_input": llm_res.used_dual_input,
+        "stt_ms": total_stt_ms,
+        "primary_stt_ms": primary_res.duration_ms,
+        "secondary_stt_ms": secondary_ms,
+        "llm_ms": llm_res.duration_ms,
+        "total_ms": total_stt_ms + llm_res.duration_ms,
+    }
+
+
 @app.post("/process")
 async def process_audio(
     audio: UploadFile = File(...),
     stt_model: str = Form(DEFAULT_STT_MODEL),
+    secondary_stt_model: str = Form(""),
     llm_model: str = Form(DEFAULT_LLM_MODEL),
     language: str = Form("pl"),
+    smart_language: bool = Form(True),
     system_prompt: str = Form(""),
     vocabulary: str = Form(""),
 ):
@@ -121,28 +212,16 @@ async def process_audio(
             f.write(data)
             tmp_path = f.name
 
-        stt_res = stt_manager.transcribe(
+        return _run_pipeline(
             audio_path=tmp_path,
-            model_id=stt_model,
+            stt_model=stt_model,
+            secondary_stt_model=secondary_stt_model or None,
+            llm_model=llm_model,
             language=language,
-            vocabulary=vocab_list,
-        )
-        llm_res = llm_manager.cleanup(
-            raw_text=stt_res.text,
+            smart_language=smart_language,
             system_prompt=system_prompt,
-            model_id=llm_model,
             vocabulary=vocab_list,
         )
-        set_state("ready", "Modele gotowe w pamięci RAM")
-        return {
-            "raw_text": stt_res.text,
-            "final_text": llm_res.text,
-            "stt_model": stt_res.model_id,
-            "llm_model": llm_res.model_id,
-            "stt_ms": stt_res.duration_ms,
-            "llm_ms": llm_res.duration_ms,
-            "total_ms": stt_res.duration_ms + llm_res.duration_ms,
-        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
@@ -158,28 +237,16 @@ def process_audio_path(req: TranscribePathRequest):
     if not os.path.exists(req.audio_path):
         raise HTTPException(status_code=404, detail="Nie znaleziono pliku audio.")
     try:
-        stt_res = stt_manager.transcribe(
+        return _run_pipeline(
             audio_path=req.audio_path,
-            model_id=req.stt_model,
+            stt_model=req.stt_model,
+            secondary_stt_model=req.secondary_stt_model,
+            llm_model=req.llm_model,
             language=req.language,
-            vocabulary=req.vocabulary,
-        )
-        llm_res = llm_manager.cleanup(
-            raw_text=stt_res.text,
+            smart_language=req.smart_language,
             system_prompt=req.system_prompt,
-            model_id=req.llm_model,
             vocabulary=req.vocabulary,
         )
-        set_state("ready", "Modele gotowe w pamięci RAM")
-        return {
-            "raw_text": stt_res.text,
-            "final_text": llm_res.text,
-            "stt_model": stt_res.model_id,
-            "llm_model": llm_res.model_id,
-            "stt_ms": stt_res.duration_ms,
-            "llm_ms": llm_res.duration_ms,
-            "total_ms": stt_res.duration_ms + llm_res.duration_ms,
-        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -189,6 +256,7 @@ def cleanup_only(req: CleanupRequest):
     try:
         llm_res = llm_manager.cleanup(
             raw_text=req.raw_text,
+            secondary_raw_text=req.secondary_raw_text,
             system_prompt=req.system_prompt,
             model_id=req.llm_model,
             vocabulary=req.vocabulary,
@@ -197,6 +265,7 @@ def cleanup_only(req: CleanupRequest):
             "final_text": llm_res.text,
             "llm_model": llm_res.model_id,
             "llm_ms": llm_res.duration_ms,
+            "used_dual_input": llm_res.used_dual_input,
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -207,6 +276,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18765)
     parser.add_argument("--preload-stt", default="")
+    parser.add_argument("--preload-stt-secondary", default="")
     parser.add_argument("--preload-llm", default="")
     args = parser.parse_args()
 
@@ -214,7 +284,18 @@ def main() -> None:
         try:
             if args.preload_stt:
                 set_state("loading", f"Ładuję model mowy: {args.preload_stt}", args.preload_stt)
-                stt_manager.load_model(args.preload_stt)
+                stt_manager.load_model(args.preload_stt, set_primary=True)
+            if (
+                args.preload_stt_secondary
+                and args.preload_stt_secondary != "none"
+                and args.preload_stt_secondary != args.preload_stt
+            ):
+                set_state(
+                    "loading",
+                    f"Ładuję drugi model mowy: {args.preload_stt_secondary}",
+                    args.preload_stt_secondary,
+                )
+                stt_manager.load_model(args.preload_stt_secondary, set_primary=False)
             if args.preload_llm:
                 set_state("loading", f"Ładuję model językowy: {args.preload_llm}", args.preload_llm)
                 llm_manager.load_model(args.preload_llm)
@@ -222,7 +303,7 @@ def main() -> None:
         except Exception as exc:
             set_state("error", f"Błąd wstępnego ładowania: {exc}")
 
-    if args.preload_stt or args.preload_llm:
+    if args.preload_stt or args.preload_stt_secondary or args.preload_llm:
         threading.Thread(target=_preload, daemon=True).start()
     else:
         set_state("ready", "Silnik gotowy (wybierz modele)")

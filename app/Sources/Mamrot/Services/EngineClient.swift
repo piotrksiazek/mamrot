@@ -13,7 +13,7 @@ final class EngineClient {
         self.session = URLSession(configuration: config)
     }
 
-    func startIfNeeded(preloadSTT: String, preloadLLM: String) async throws {
+    func startIfNeeded(preloadSTT: String, preloadSecondarySTT: String?, preloadLLM: String) async throws {
         if let _ = try? await health() {
             return
         }
@@ -32,13 +32,17 @@ final class EngineClient {
         let proc = Process()
         proc.executableURL = pythonURL
         proc.currentDirectoryURL = engineDir
-        proc.arguments = [
+        var args = [
             "-m", "mamrot_engine.server",
             "--host", "127.0.0.1",
             "--port", "18765",
             "--preload-stt", preloadSTT,
             "--preload-llm", preloadLLM
         ]
+        if let sec = preloadSecondarySTT, !sec.isEmpty, sec != "none", sec != preloadSTT {
+            args.append(contentsOf: ["--preload-stt-secondary", sec])
+        }
+        proc.arguments = args
 
         var env = ProcessInfo.processInfo.environment
         env["PYTHONUNBUFFERED"] = "1"
@@ -59,7 +63,6 @@ final class EngineClient {
         try proc.run()
         self.process = proc
 
-        // Czekaj do 15 sekund na start serwera HTTP
         for _ in 0..<60 {
             if let _ = try? await health() {
                 return
@@ -104,7 +107,7 @@ final class EngineClient {
         return try JSONDecoder().decode(ModelCatalogResponse.self, from: data)
     }
 
-    func loadModels(stt: String?, llm: String?) async throws -> LoadModelsResponse {
+    func loadModels(stt: String?, secondarySTT: String? = nil, llm: String?) async throws -> LoadModelsResponse {
         let url = baseURL.appendingPathComponent("models/load")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -112,6 +115,7 @@ final class EngineClient {
 
         var body: [String: String] = [:]
         if let stt = stt { body["stt_model"] = stt }
+        if let sec = secondarySTT { body["secondary_stt_model"] = sec }
         if let llm = llm { body["llm_model"] = llm }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -123,8 +127,10 @@ final class EngineClient {
     func processAudioPath(
         audioPath: String,
         sttModel: String,
+        secondarySTTModel: String?,
         llmModel: String,
         language: String,
+        smartLanguage: Bool,
         systemPrompt: String,
         vocabulary: [String]
     ) async throws -> ProcessResponse {
@@ -133,14 +139,18 @@ final class EngineClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "audio_path": audioPath,
             "stt_model": sttModel,
             "llm_model": llmModel,
             "language": language,
+            "smart_language": smartLanguage,
             "system_prompt": systemPrompt,
             "vocabulary": vocabulary
         ]
+        if let sec = secondarySTTModel, !sec.isEmpty, sec != "none", sec != sttModel {
+            payload["secondary_stt_model"] = sec
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, response) = try await session.data(for: req)

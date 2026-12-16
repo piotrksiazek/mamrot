@@ -137,8 +137,6 @@ cat > "$CONTENTS/Info.plist" << PLIST
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Mamrot potrzebuje dostępu do mikrofonu, aby nagrywać dyktowanie lokalnie na Twoim Macu.</string>
     <key>MamrotEngineDir</key>
@@ -147,8 +145,31 @@ cat > "$CONTENTS/Info.plist" << PLIST
 </plist>
 PLIST
 
-echo "==> Podpisuję paczkę (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+# Jeśli w pęku kluczy istnieje lokalny certyfikat "Apple Development", podpisujemy nim paczkę,
+# dzięki czemu macOS zachowuje uprawnienia (Mikrofon / Ułatwienia dostępu) po kolejnych przebudowach.
+SIGN_IDENTITY="${MAMROT_CODESIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+fi
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "==> Podpisuję paczkę certyfikatem deweloperskim (stabilne uprawnienia macOS)..."
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  echo "==> Podpisuję paczkę (ad-hoc)..."
+  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 
 echo "==> Gotowe: $APP_BUNDLE"
-echo "Uruchom aplikację poleceniem: open \"$APP_BUNDLE\""
+
+if [[ "${1:-}" == "--install" ]]; then
+  INSTALL_DEST="/Applications/Mamrot.app"
+  echo "==> Instaluję do $INSTALL_DEST..."
+  rm -rf "$INSTALL_DEST"
+  cp -R "$APP_BUNDLE" "$INSTALL_DEST"
+  echo "==> Zainstalowano: $INSTALL_DEST"
+  echo "Uruchom aplikację z folderu Aplikacje lub poleceniem: open \"$INSTALL_DEST\""
+else
+  echo "Uruchom aplikację poleceniem: open \"$APP_BUNDLE\""
+  echo "Aby zainstalować do /Applications, uruchom: ./scripts/build_app.sh --install"
+fi

@@ -23,6 +23,7 @@ final class AppState: ObservableObject {
     @Published var engineStatusText: String = "Uruchamiam lokalny silnik AI..."
     @Published var isLoadingModel: Bool = false
     @Published var loadedSTT: String?
+    @Published var loadedSTTModels: [String] = []
     @Published var loadedLLM: String?
 
     @Published var sttModels: [ModelSpecInfo] = []
@@ -58,9 +59,13 @@ final class AppState: ObservableObject {
     private static let recordingsDir = appSupportDir.appendingPathComponent("recordings", isDirectory: true)
 
     init() {
-        self.config = Self.loadConfig()
+        var loadedConfig = Self.loadConfig()
+        let migrated = Self.ensureBuiltInModesAndMigrate(in: &loadedConfig)
+        self.config = loadedConfig
         self.history = Self.loadHistory()
-        Self.ensureBuiltInModes(in: &self.config)
+        if migrated {
+            saveConfig()
+        }
         setupCallbacks()
     }
 
@@ -75,6 +80,17 @@ final class AppState: ObservableObject {
             return override
         }
         return config.selectedSTTModel
+    }
+
+    var effectiveSecondarySTTModel: String? {
+        guard config.dualEarEnabled else { return nil }
+        // Jeśli tryb ręcznie nadpisuje konkretny model STT, nie dokładamy drugiego
+        if let override = activeMode.overrideSTTModel, !override.isEmpty {
+            return nil
+        }
+        let sec = config.secondarySTTModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sec.isEmpty, sec != "none", sec != effectiveSTTModel else { return nil }
+        return sec
     }
 
     var effectiveLLMModel: String {
@@ -102,6 +118,18 @@ final class AppState: ObservableObject {
         return id.split(separator: "/").last.map(String.init) ?? id
     }
 
+    var activeSTTSummary: String {
+        let primary = friendlyModelName(for: effectiveSTTModel)
+        if let sec = effectiveSecondarySTTModel {
+            return "\(primary) + \(friendlyModelName(for: sec))"
+        }
+        return primary
+    }
+
+    func isSTTModelLoaded(_ id: String) -> Bool {
+        loadedSTT == id || loadedSTTModels.contains(id)
+    }
+
     // MARK: - Cykl życia
 
     func bootstrap() {
@@ -117,6 +145,7 @@ final class AppState: ObservableObject {
                 engineStatusText = "Uruchamiam lokalny silnik MLX..."
                 try await engineClient.startIfNeeded(
                     preloadSTT: effectiveSTTModel,
+                    preloadSecondarySTT: effectiveSecondarySTTModel,
                     preloadLLM: effectiveLLMModel
                 )
                 engineConnected = true
@@ -203,6 +232,7 @@ final class AppState: ObservableObject {
             let health = try await engineClient.health()
             engineConnected = health.ok
             loadedSTT = health.loadedSTT
+            loadedSTTModels = health.loadedSTTModels ?? (health.loadedSTT.map { [$0] } ?? [])
             loadedLLM = health.loadedLLM
             isLoadingModel = (health.status == "loading")
             if health.status == "ready" {
@@ -235,7 +265,25 @@ final class AppState: ObservableObject {
         guard !trimmed.isEmpty else { return }
         config.selectedSTTModel = trimmed
         saveConfig()
-        loadSelectedModels(stt: trimmed, llm: nil)
+        loadSelectedModels(stt: trimmed, secondarySTT: effectiveSecondarySTTModel, llm: nil)
+    }
+
+    func selectAndLoadSecondarySTT(_ modelId: String) {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        config.secondarySTTModel = trimmed
+        saveConfig()
+        if config.dualEarEnabled && trimmed != config.selectedSTTModel {
+            loadSelectedModels(stt: nil, secondarySTT: trimmed, llm: nil)
+        }
+    }
+
+    func setDualEarEnabled(_ enabled: Bool) {
+        config.dualEarEnabled = enabled
+        saveConfig()
+        if enabled, let sec = effectiveSecondarySTTModel, !isSTTModelLoaded(sec) {
+            loadSelectedModels(stt: nil, secondarySTT: sec, llm: nil)
+        }
     }
 
     func selectAndLoadLLM(_ modelId: String) {
@@ -243,17 +291,18 @@ final class AppState: ObservableObject {
         guard !trimmed.isEmpty else { return }
         config.selectedLLMModel = trimmed
         saveConfig()
-        loadSelectedModels(stt: nil, llm: trimmed)
+        loadSelectedModels(stt: nil, secondarySTT: nil, llm: trimmed)
     }
 
-    func loadSelectedModels(stt: String?, llm: String?) {
+    func loadSelectedModels(stt: String?, secondarySTT: String? = nil, llm: String?) {
         Task {
             isLoadingModel = true
-            let label = stt ?? llm ?? ""
+            let label = stt ?? secondarySTT ?? llm ?? ""
             engineStatusText = "Pobieram / ładuję: \(friendlyModelName(for: label))..."
             do {
-                let res = try await engineClient.loadModels(stt: stt, llm: llm)
+                let res = try await engineClient.loadModels(stt: stt, secondarySTT: secondarySTT, llm: llm)
                 if let s = res.loadedSTT { loadedSTT = s }
+                if let list = res.loadedSTTModels { loadedSTTModels = list }
                 if let l = res.loadedLLM { loadedLLM = l }
                 engineStatusText = "Gotowy w pamięci RAM"
                 isLoadingModel = false
@@ -320,12 +369,20 @@ final class AppState: ObservableObject {
 
         let mode = activeMode
         let sttId = effectiveSTTModel
+        let secSTTId = effectiveSecondarySTTModel
         let llmId = effectiveLLMModel
         let lang = config.language
+        let smartLang = config.smartLanguageFromPrimary
         let vocab = vocabularyList
 
         hotkeyManager.setProcessingActive(true)
-        setPhase(.processing(llmId == "none" ? "Rozpoznaję mowę..." : "Przetwarzam dyktowanie..."))
+        let processingLabel: String
+        if llmId == "none" {
+            processingLabel = secSTTId != nil ? "Rozpoznaję mowę (podwójne ucho)..." : "Rozpoznaję mowę..."
+        } else {
+            processingLabel = secSTTId != nil ? "Przetwarzam (podwójne ucho)..." : "Przetwarzam dyktowanie..."
+        }
+        setPhase(.processing(processingLabel))
 
         currentTask?.cancel()
         currentTask = Task {
@@ -333,8 +390,10 @@ final class AppState: ObservableObject {
                 let result = try await engineClient.processAudioPath(
                     audioPath: audioURL.path,
                     sttModel: sttId,
+                    secondarySTTModel: secSTTId,
                     llmModel: llmId,
                     language: lang,
+                    smartLanguage: smartLang,
                     systemPrompt: mode.prompt,
                     vocabulary: vocab
                 )
@@ -361,16 +420,26 @@ final class AppState: ObservableObject {
                     modeName: mode.name,
                     audioPath: audioURL.path,
                     rawText: result.rawText,
+                    secondaryRawText: result.secondaryRawText,
                     finalText: finalText,
                     sttModel: result.sttModel,
+                    secondarySTTModel: result.secondarySTTModel,
                     llmModel: result.llmModel,
                     sttMs: result.sttMs,
+                    primarySTTMs: result.primarySTTMs,
+                    secondarySTTMs: result.secondarySTTMs,
                     llmMs: result.llmMs,
                     totalMs: result.totalMs,
                     pasted: didPaste
                 )
                 appendHistory(item)
                 loadedSTT = result.sttModel
+                if !loadedSTTModels.contains(result.sttModel) {
+                    loadedSTTModels.append(result.sttModel)
+                }
+                if let secModel = result.secondarySTTModel, !loadedSTTModels.contains(secModel) {
+                    loadedSTTModels.append(secModel)
+                }
                 loadedLLM = result.llmModel
 
                 if didPaste {
@@ -437,7 +506,6 @@ final class AppState: ObservableObject {
     private func pushAudioLevel(_ level: CGFloat) {
         guard phase == .recording else { return }
         var bars = waveformBars
-        // Przesuwamy próbkę z prawej na lewo z subtelną modulacją, tworząc naturalną falę jak w Superwhisper
         let count = bars.count
         for i in 0..<(count - 1) {
             bars[i] = bars[i + 1]
@@ -535,7 +603,6 @@ final class AppState: ObservableObject {
 
     private func appendHistory(_ item: HistoryItem) {
         history.insert(item, at: 0)
-        // Trzymamy maksymalnie 30 ostatnich nagrań, żeby oszczędzać miejsce na dysku
         if history.count > 30 {
             let removed = history.suffix(from: 30)
             for old in removed {
@@ -557,6 +624,7 @@ final class AppState: ObservableObject {
     func runComparison(
         itemId: UUID,
         sttModel: String,
+        secondarySTTModel: String?,
         llmModel: String,
         mode: DictationMode
     ) async throws {
@@ -569,8 +637,10 @@ final class AppState: ObservableObject {
         let res = try await engineClient.processAudioPath(
             audioPath: audioPath,
             sttModel: sttModel,
+            secondarySTTModel: secondarySTTModel,
             llmModel: targetLLM,
             language: config.language,
+            smartLanguage: config.smartLanguageFromPrimary,
             systemPrompt: mode.prompt,
             vocabulary: vocabularyList
         )
@@ -579,10 +649,14 @@ final class AppState: ObservableObject {
             createdAt: Date(),
             modeName: mode.name,
             sttModel: res.sttModel,
+            secondarySTTModel: res.secondarySTTModel,
             llmModel: res.llmModel,
             rawText: res.rawText,
+            secondaryRawText: res.secondaryRawText,
             finalText: res.finalText,
             sttMs: res.sttMs,
+            primarySTTMs: res.primarySTTMs,
+            secondarySTTMs: res.secondarySTTMs,
             llmMs: res.llmMs,
             totalMs: res.totalMs
         )
@@ -592,6 +666,7 @@ final class AppState: ObservableObject {
         }
         loadedSTT = res.sttModel
         loadedLLM = res.llmModel
+        await refreshEngineState()
         await refreshCatalog()
     }
 
@@ -649,11 +724,29 @@ final class AppState: ObservableObject {
         return (try? decoder.decode([HistoryItem].self, from: data)) ?? []
     }
 
-    private static func ensureBuiltInModes(in config: inout MamrotConfig) {
+    @discardableResult
+    private static func ensureBuiltInModesAndMigrate(in config: inout MamrotConfig) -> Bool {
+        var changed = false
         for def in DictationMode.builtInDefaults {
-            if !config.modes.contains(where: { $0.id == def.id }) {
+            if let idx = config.modes.firstIndex(where: { $0.id == def.id }) {
+                // Aktualizujemy defaultPrompt dla gotowych trybów; jeśli użytkownik nie edytował starego domyślnego trybu Zwykły, podnosimy go do nowego „Chirurga”
+                if def.id == "default" {
+                    let current = config.modes[idx].prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let legacy = DictationMode.legacyDefaultModePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if current == legacy {
+                        config.modes[idx].prompt = def.prompt
+                        changed = true
+                    }
+                }
+                if config.modes[idx].defaultPrompt != def.defaultPrompt {
+                    config.modes[idx].defaultPrompt = def.defaultPrompt
+                    changed = true
+                }
+            } else {
                 config.modes.append(def)
+                changed = true
             }
         }
+        return changed
     }
 }

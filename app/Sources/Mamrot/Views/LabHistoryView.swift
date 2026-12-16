@@ -4,6 +4,8 @@ struct LabHistoryView: View {
     @ObservedObject var appState: AppState
     @State private var selectedItemId: UUID?
     @State private var compareSTT: String = ""
+    @State private var compareUseDual: Bool = true
+    @State private var compareSecondarySTT: String = "mlx-community/whisper-large-v3-turbo"
     @State private var compareLLM: String = ""
     @State private var compareModeId: String = "default"
     @State private var compareError: String?
@@ -49,6 +51,9 @@ struct LabHistoryView: View {
 
                                     HStack(spacing: 6) {
                                         StatusPill(text: item.modeName, color: isSelected ? .accentColor : .secondary)
+                                        if item.secondarySTTModel != nil {
+                                            StatusPill(text: "2×", color: .indigo)
+                                        }
                                         Text(formatTime(item.totalMs))
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
@@ -86,7 +91,7 @@ struct LabHistoryView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("Dyktowanie (\(item.modeName))")
                                         .font(.title3.weight(.semibold))
-                                    Text("\(appState.friendlyModelName(for: item.sttModel)) (\(formatTime(item.sttMs))) + \(appState.friendlyModelName(for: item.llmModel)) (\(formatTime(item.llmMs))) = \(formatTime(item.totalMs))")
+                                    Text(timingSummary(for: item))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -128,22 +133,48 @@ struct LabHistoryView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
 
-                            LiquidContentCard(title: "Surowy tekst prosto z modelu mowy") {
-                                Text(item.rawText)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            if let secRaw = item.secondaryRawText, !secRaw.isEmpty, let secModel = item.secondarySTTModel {
+                                LiquidContentCard(title: "Surowe transkrypcje (Podwójne ucho)") {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text("1. \(appState.friendlyModelName(for: item.sttModel))\(item.primarySTTMs.map { " (\($0) ms)" } ?? "")")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                            Text(item.rawText)
+                                                .font(.callout)
+                                                .foregroundStyle(.secondary)
+                                                .textSelection(.enabled)
+                                        }
+                                        Divider()
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text("2. \(appState.friendlyModelName(for: secModel))\(item.secondarySTTMs.map { " (\($0) ms)" } ?? "")")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                            Text(secRaw)
+                                                .font(.callout)
+                                                .foregroundStyle(.secondary)
+                                                .textSelection(.enabled)
+                                        }
+                                    }
+                                }
+                            } else {
+                                LiquidContentCard(title: "Surowy tekst prosto z modelu mowy") {
+                                    Text(item.rawText)
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
 
                             // Laboratorium porównawcze
                             LiquidContentCard(
                                 title: "Przetestuj to samo nagranie na innych modelach",
-                                subtitle: "Wybierz inną parę modeli lub inny tryb i porównaj jakość oraz dokładny czas."
+                                subtitle: "Wybierz inną parę modeli, Podwójne ucho lub inny tryb i porównaj jakość oraz dokładny czas."
                             ) {
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack(spacing: 10) {
-                                        Picker("Mowa", selection: $compareSTT) {
+                                        Picker("Mowa 1", selection: $compareSTT) {
                                             ForEach(appState.sttModels) { m in
                                                 Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
                                             }
@@ -156,6 +187,20 @@ struct LabHistoryView: View {
                                             }
                                         }
                                         .frame(maxWidth: .infinity)
+                                    }
+
+                                    HStack(spacing: 10) {
+                                        Toggle("Podwójne ucho", isOn: $compareUseDual)
+                                            .frame(width: 140, alignment: .leading)
+
+                                        if compareUseDual {
+                                            Picker("Mowa 2", selection: $compareSecondarySTT) {
+                                                ForEach(appState.sttModels.filter { $0.id != compareSTT }) { m in
+                                                    Text("\(m.name)\(m.downloaded ? "" : " (pobierze \(m.sizeLabel))")").tag(m.id)
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                        }
                                     }
 
                                     HStack {
@@ -197,7 +242,7 @@ struct LabHistoryView: View {
                                         LiquidContentCard {
                                             VStack(alignment: .leading, spacing: 8) {
                                                 HStack {
-                                                    Text("\(appState.friendlyModelName(for: comp.sttModel)) + \(appState.friendlyModelName(for: comp.llmModel))")
+                                                    Text(comparisonHeader(for: comp))
                                                         .font(.caption.weight(.semibold))
                                                     StatusPill(text: comp.modeName, color: .secondary)
                                                     Spacer()
@@ -209,7 +254,12 @@ struct LabHistoryView: View {
                                                     .textSelection(.enabled)
                                                     .font(.body)
                                                 if comp.rawText != comp.finalText {
-                                                    Text("Surowy: \(comp.rawText)")
+                                                    Text("Surowy 1: \(comp.rawText)")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                if let secRaw = comp.secondaryRawText, !secRaw.isEmpty, secRaw != comp.rawText {
+                                                    Text("Surowy 2: \(secRaw)")
                                                         .font(.caption)
                                                         .foregroundStyle(.secondary)
                                                 }
@@ -226,6 +276,8 @@ struct LabHistoryView: View {
             .onAppear {
                 selectedItemId = appState.history.first?.id
                 if compareSTT.isEmpty { compareSTT = appState.config.selectedSTTModel }
+                compareUseDual = appState.config.dualEarEnabled
+                compareSecondarySTT = appState.config.secondarySTTModel
                 if compareLLM.isEmpty { compareLLM = appState.config.selectedLLMModel }
                 compareModeId = appState.config.activeModeId
             }
@@ -235,11 +287,13 @@ struct LabHistoryView: View {
     private func runTest(for item: HistoryItem) {
         compareError = nil
         let mode = appState.config.modes.first(where: { $0.id == compareModeId }) ?? appState.activeMode
+        let secModel = (compareUseDual && compareSecondarySTT != compareSTT) ? compareSecondarySTT : nil
         Task {
             do {
                 try await appState.runComparison(
                     itemId: item.id,
                     sttModel: compareSTT,
+                    secondarySTTModel: secModel,
                     llmModel: compareLLM,
                     mode: mode
                 )
@@ -247,6 +301,22 @@ struct LabHistoryView: View {
                 compareError = "Błąd testu: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func timingSummary(for item: HistoryItem) -> String {
+        if let secModel = item.secondarySTTModel {
+            let pMs = item.primarySTTMs ?? item.sttMs
+            let sMs = item.secondarySTTMs ?? 0
+            return "\(appState.friendlyModelName(for: item.sttModel)) (\(formatTime(pMs))) + \(appState.friendlyModelName(for: secModel)) (\(formatTime(sMs))) + \(appState.friendlyModelName(for: item.llmModel)) (\(formatTime(item.llmMs))) = \(formatTime(item.totalMs))"
+        }
+        return "\(appState.friendlyModelName(for: item.sttModel)) (\(formatTime(item.sttMs))) + \(appState.friendlyModelName(for: item.llmModel)) (\(formatTime(item.llmMs))) = \(formatTime(item.totalMs))"
+    }
+
+    private func comparisonHeader(for comp: ModelComparison) -> String {
+        if let sec = comp.secondarySTTModel {
+            return "\(appState.friendlyModelName(for: comp.sttModel)) + \(appState.friendlyModelName(for: sec)) -> \(appState.friendlyModelName(for: comp.llmModel))"
+        }
+        return "\(appState.friendlyModelName(for: comp.sttModel)) + \(appState.friendlyModelName(for: comp.llmModel))"
     }
 
     private func formatTime(_ ms: Int) -> String {

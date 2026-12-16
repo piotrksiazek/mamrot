@@ -7,6 +7,7 @@ import shutil
 
 
 DEFAULT_STT_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
+DEFAULT_SECONDARY_STT_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_LLM_MODEL = "speakleash/Bielik-4.5B-v3.0-Instruct-MLX-4bit"
 
 
@@ -28,7 +29,7 @@ STT_MODELS: list[ModelSpec] = [
         kind="stt",
         engine="parakeet",
         size_label="2,3 GB",
-        description="Najszybszy model z obsługą polskiego (ok. 0,1-0,2 s). Domyślny na start.",
+        description="Najszybszy model z obsługą polskiego i angielskiego (ok. 0,1-0,2 s). Domyślny pierwszy model.",
         recommended=True,
     ),
     ModelSpec(
@@ -37,7 +38,7 @@ STT_MODELS: list[ModelSpec] = [
         kind="stt",
         engine="whisper",
         size_label="1,5 GB",
-        description="Bardzo dokładny po polsku, świetnie rozumie angielskie nazwy i szybkie mówienie.",
+        description="Świetny ze słownikiem i nazwami angielskimi. Idealny jako drugi model w Podwójnym uchu.",
         recommended=True,
     ),
     ModelSpec(
@@ -46,7 +47,7 @@ STT_MODELS: list[ModelSpec] = [
         kind="stt",
         engine="qwen_asr",
         size_label="2,3 GB",
-        description="Nowoczesny model o świetnej jakości po polsku i przy mieszaniu języków.",
+        description="Nowoczesny model o dobrej jakości po polsku i przy mieszaniu języków.",
     ),
     ModelSpec(
         id="mlx-community/Qwen3-ASR-0.6B-8bit",
@@ -66,7 +67,25 @@ LLM_MODELS: list[ModelSpec] = [
         kind="llm",
         engine="mlx_lm",
         size_label="2,9 GB",
-        description="Polski model: naturalna gramatyka i styl, szybki i oszczędny na dysku.",
+        description="Polski model: szybki i oszczędny na dysku. Domyślny na start.",
+        recommended=True,
+    ),
+    ModelSpec(
+        id="speakleash/Bielik-11B-v3.2-Instruct-MLX-4bit",
+        name="Bielik v3.2 11B (najwyższa polszczyzna)",
+        kind="llm",
+        engine="mlx_lm",
+        size_label="6,5 GB",
+        description="Duży polski model - znacznie stabilniejszy przy łączeniu dwóch transkrypcji.",
+        recommended=True,
+    ),
+    ModelSpec(
+        id="mlx-community/Qwen3.5-9B-MLX-4bit",
+        name="Qwen 3.5 9B (najlepsza dyscyplina)",
+        kind="llm",
+        engine="mlx_lm",
+        size_label="5,6 GB",
+        description="Świetnie trzyma instrukcje, angielskie nazwy techniczne i porównuje dwie wersje tekstu.",
         recommended=True,
     ),
     ModelSpec(
@@ -75,7 +94,7 @@ LLM_MODELS: list[ModelSpec] = [
         kind="llm",
         engine="mlx_lm",
         size_label="4,7 GB",
-        description="Najdokładniejszy wariant polskiego Bielika 4.5B.",
+        description="Dokładniejszy wariant Bielika 4.5B.",
     ),
     ModelSpec(
         id="speakleash/Bielik-1.5B-v3.0-Instruct-MLX-8bit",
@@ -92,7 +111,6 @@ LLM_MODELS: list[ModelSpec] = [
         engine="mlx_lm",
         size_label="2,9 GB",
         description="Bardzo dokładnie słucha instrukcji i pilnuje angielskich nazw własnych.",
-        recommended=True,
     ),
     ModelSpec(
         id="mlx-community/Qwen3.5-2B-MLX-4bit",
@@ -181,14 +199,19 @@ def infer_stt_engine(model_id: str) -> str:
 
 def serialize_catalog(
     loaded_stt: str | None = None,
+    loaded_stt_models: list[str] | None = None,
     loaded_llm: str | None = None,
     ollama_models: list[str] | None = None,
 ) -> dict:
+    loaded_stt_set = set(loaded_stt_models or [])
+    if loaded_stt:
+        loaded_stt_set.add(loaded_stt)
+
     stt_list = []
     for m in STT_MODELS:
         d = asdict(m)
         d["downloaded"] = is_hf_model_downloaded(m.id)
-        d["loaded"] = m.id == loaded_stt
+        d["loaded"] = m.id in loaded_stt_set
         stt_list.append(d)
 
     llm_list = []

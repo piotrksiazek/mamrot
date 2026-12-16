@@ -11,7 +11,7 @@ W pełni lokalna aplikacja do dyktowania i poprawiania tekstu dla macOS (Apple S
 - **Pływające okienko z wizualizacją głosu**, które nie zabiera kursora aktywnemu programowi.
 - **Wklejanie w miejsce kursora + zawsze kopia w schowku** (jeśli kursor nigdzie nie stoi, tekst trafia bezpiecznie tylko do schowka).
 - **Tryby z podglądem i edycją promptów**: gotowe tryby (`Zwykły`, `Mail`, `Notatka`), możliwość tworzenia własnych trybów oraz słownik własnych nazw.
-- **Wybór i testowanie lokalnych modeli**: domyślnie **Parakeet TDT v3 + Bielik v3 4.5B**, z możliwością przełączania na Whisper Large v3 Turbo, Qwen3-ASR, Qwen 3.5, Qwen 3, Gemmę 4 lub modele z lokalnej Ollamy.
+- **Wybór i testowanie lokalnych modeli (w tym Podwójne ucho)**: domyślnie **Parakeet TDT v3 + Whisper Large v3 Turbo** (oba modele mowy naraz z szybką detekcją języka) + **Bielik v3 4.5B**, z możliwością przełączania na Qwen3-ASR, Bielik 11B v3.2, Qwen 3.5 (2B/4B/9B), Qwen 3, Gemmę 4 lub modele z lokalnej Ollamy.
 - **Historia i laboratorium porównawcze**: każde nagranie możesz przepuścić przez inne modele i porównać wynik oraz czas.
 
 ## Wymagania
@@ -26,11 +26,11 @@ W pełni lokalna aplikacja do dyktowania i poprawiania tekstu dla macOS (Apple S
 # 1. Przygotuj lokalny silnik AI (Apple MLX)
 cd engine && uv sync --python 3.12 && cd ..
 
-# 2. Zbuduj aplikację macOS
-./scripts/build_app.sh
+# 2. Zbuduj aplikację macOS i zainstaluj ją w folderze Aplikacje
+./scripts/build_app.sh --install
 
-# 3. Uruchom Mamrot
-open build/Mamrot.app
+# 3. Uruchom Mamrot z folderu Aplikacje (lub Spotlighta)
+open /Applications/Mamrot.app
 ```
 
 Przy pierwszym uruchomieniu nadaj w Ustawieniach systemu macOS dwa uprawnienia dla **Mamrot**:
