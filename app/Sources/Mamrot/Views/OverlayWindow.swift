@@ -85,9 +85,9 @@ struct OverlayHUDView: View {
                 case .recording:
                     recordingGlassCluster
                         .transition(.scale(scale: 0.94).combined(with: .opacity))
-                case .processing(let status):
-                    processingGlassPill(status: status)
-                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                case .processing:
+                    processingGlassPill
+                        .transition(.scale(scale: 0.90).combined(with: .opacity))
                 case .copiedToast(let msg):
                     toastGlassPill(
                         icon: "checkmark.circle.fill",
@@ -184,27 +184,13 @@ struct OverlayHUDView: View {
         }
     }
 
-    private func processingGlassPill(status: String) -> some View {
-        HStack(spacing: 12) {
-            // Statyczna ikonka zamiast 120-klatkowego spinnera - nie kłóci się z GPU podczas obliczeń MLX
-            Image(systemName: "waveform.badge.magnifyingglass")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(status)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text("\(appState.activeMode.name)  •  \(appState.effectiveSecondarySTTModel != nil ? "Podwójne ucho" : appState.friendlyModelName(for: appState.effectiveSTTModel))")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .liquidGlass(in: Capsule(), tint: Color.accentColor.opacity(0.14))
-        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 8)
+    private var processingGlassPill: some View {
+        ProcessingWaveView()
+            .frame(width: 78, height: 24)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .liquidGlass(in: Capsule(), tint: Color.accentColor.opacity(0.14))
+            .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 8)
     }
 
     private func toastGlassPill(icon: String, tint: Color, iconColor: Color, text: String) -> some View {
@@ -246,6 +232,32 @@ struct WaveformBarsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct ProcessingWaveView: View {
+    private let barCount = 7
+    @State private var phase: Double = 0
+    private let timer = Timer.publish(every: 0.055, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            ForEach(0..<barCount, id: \.self) { idx in
+                let offset = Double(idx) * 0.65
+                let wave = (sin(phase - offset) + 1.0) * 0.5 // 0...1
+                let centerWeight = 1.0 - abs(Double(idx) - Double(barCount - 1) / 2.0) / Double(barCount) * 0.45
+                let height = 6.0 + wave * 18.0 * centerWeight
+
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.35 + wave * 0.60))
+                    .frame(width: 4.5, height: height)
+            }
+        }
+        .onReceive(timer) { _ in
+            withAnimation(.easeInOut(duration: 0.14)) {
+                phase += 0.42
+            }
         }
     }
 }
